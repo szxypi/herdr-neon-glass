@@ -1,0 +1,29 @@
+# Neon Glass
+
+A liquid-glass Herdr layout, dark high-contrast `neon-glass` theme, unified Spaces + Agents sidebar, and live Glass & Wallpaper Studio with an independent terminal dark scrim.
+
+![Neon Glass preview](preview.png)
+
+## What is included
+
+- **Layout**: `layouts/neon-glass.json` + `layouts/neon-glass.svg` preview
+- **Theme**: `themes/neon-glass.json` (high-contrast dark palette tuned for translucent glass)
+- **Mods**:
+  - `neonglass-chrome` — frosted brand header, multi-machine server switcher, bottom Space/Agents view switch, and quick launch buttons
+  - `neonglass-sidebar` — unified Space cards with nested live Agents, `All / Active` filter, inline branch icon + name + ahead/behind count, drag-to-reorder, and narrow rail mode
+  - `neonglass-tabs` — frosted glass tab bar with scroll-wheel switching, drag-to-reorder, and native Windows/macOS controls
+  - `neonglass-pane` — smoked-glass pane header with program icon, folder pill, agent status badges, and split/zoom/close controls
+  - `neonglass-status` — status strip with machine, space, branch, active agent counters, Files/Changes drawer toggles, and search/command palette triggers
+  - `neonglass-studio` — live Glass & Wallpaper Studio popup with 5 glass presets, local wallpaper picker with live thumbnail preview, 4-level terminal dark scrim (`78% / 88% / 93% / 97%`), glass translucency, and specular rim controls (bundles 2 built-in wallpapers in `mods/neonglass-studio/backgrounds/`)
+
+## Install
+
+1. Install via **herdr-customize** (Layouts → Community gallery → `szxypi/herdr-neon-glass`), or run `install.sh` (macOS/Linux) / `install.ps1` (Windows).
+2. Switch to the `neon-glass` layout from Herdr Settings → Layouts (or `ctrl-shift-l` / `cmd-shift-l`).
+3. Click the sparkles icon in the bottom-left footer to open **Glass & Wallpaper** and adjust presets, custom wallpapers, or terminal dark scrim.
+
+## Permissions & side effects
+
+- `neonglass-sidebar` runs `git` and `hc machine ls --json` to display branch names and machines.
+- `neonglass-studio` reads/writes the active layout JSON file and copies user-selected local wallpapers into `~/.config/herdr-app/backgrounds/`.
+- Zero network requests.

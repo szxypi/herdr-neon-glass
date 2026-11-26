@@ -1,0 +1,10 @@
+{
+  "name": "neonglass-studio",
+  "title": "Glass & Wallpaper",
+  "place": "none",
+  "overlay": {
+    "kind": "popup",
+    "width": 356,
+    "height": 616
+  }
+}

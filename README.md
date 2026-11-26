@@ -1,0 +1,86 @@
+# Herdr Neon Glass
+
+A liquid-glass layout, `neon-glass` dark theme, unified Spaces + Agents sidebar, and live Glass & Wallpaper Studio for [Herdr](https://herdr.dev).
+
+![Neon Glass Preview](preview.png)
+
+## Features
+
+- **Liquid Glass Aesthetics**: Translucent frosted-glass sidebar, tab bar, and status bar over vibrant backdrops with crisp cyan rim highlights (`themes/neon-glass.json`).
+- **Unified Space + Agent Sidebar**: Groups live agents inside each Space card with `All / Active` filtering, `Space / Agents` view toggle, inline git branch icon + branch name + ahead/behind indicators, drag-to-reorder, and a 44px collapsed rail mode.
+- **Glass & Wallpaper Studio** (`neonglass-studio`): Click the sparkles icon in the bottom-left footer to switch between 5 built-in presets (`Neon Liquid Glass`, `Aurora Frost`, `Desktop Blur`, `Night Glass`, `Readable Frost`) or pick any local wallpaper (JPG/PNG/WEBP/BMP/GIF/SVG) with a live thumbnail card for 1-click toggling.
+- **Anti-Glare Terminal Dark Scrim**: Dedicated 4-level terminal scrim (`78%` / `88%` / `93%` / `97%`) keeps terminal text sharp and effortless to read even over bright 4K wallpapers, automatically activating `93%` eye-care scrim + chrome readability floor when using custom wallpapers.
+- **Zero Third-Party Dependencies**: Uses only shipped Herdr icons and built-in overlays (auto-detects `better-search` if installed and falls back cleanly to built-in `picker`).
+- **Cross-Platform**: Works on Windows, macOS, and Linux.
+
+## Package Structure
+
+```text
+herdr-neon-glass/
+├── layouts/
+│   ├── neon-glass.json           # Complete window layout
+│   └── neon-glass.svg            # Preview graphic for Herdr Settings
+├── themes/
+│   └── neon-glass.json           # High-contrast neon-glass dark theme
+├── mods/
+│   ├── neonglass-chrome/         # Brand bar, server switcher, bottom footer
+│   ├── neonglass-sidebar/        # Unified Space cards + live Agent tree
+│   ├── neonglass-tabs/           # Frosted tab strip & window buttons
+│   ├── neonglass-pane/           # Pane header with CWD pill & status badges
+│   ├── neonglass-status/         # Bottom status strip & panel toggles
+│   └── neonglass-studio/         # Glass & Wallpaper Studio + bundled backdrops
+├── install.sh                    # macOS / Linux installer & uninstaller
+├── install.ps1                   # Windows PowerShell installer & uninstaller
+├── RECIPE.md                     # Herdr community gallery metadata
+└── preview.png                   # Gallery thumbnail
+```
+
+## Installation
+
+### Option 1: One-click via `herdr-customize` (Recommended)
+
+1. Open [herdr-customize](https://github.com/wapenshaw/herdr-customize) (`Ctrl+Shift+Y` / `Cmd+Shift+Y`).
+2. Go to **Layouts → Community gallery** (or enter `szxypi/herdr-neon-glass`).
+3. Review and click **Install**, then switch to **`neon-glass`**.
+
+### Option 2: Shell script (macOS / Linux)
+
+```bash
+git clone --depth 1 https://github.com/szxypi/herdr-neon-glass.git
+cd herdr-neon-glass
+./install.sh
+```
+
+To uninstall:
+
+```bash
+./install.sh --uninstall
+```
+
+### Option 3: PowerShell (Windows)
+
+```powershell
+git clone --depth 1 https://github.com/szxypi/herdr-neon-glass.git
+cd herdr-neon-glass
+.\install.ps1
+```
+
+To uninstall:
+
+```powershell
+.\install.ps1 -Uninstall
+```
+
+### Option 4: Ask an agent running in Herdr
+
+> Install the Herdr layout package from `https://github.com/szxypi/herdr-neon-glass` into my Herdr config folder and switch to the `neon-glass` layout.
+
+## Usage
+
+- Switch layout: **Settings → Layouts → `neon-glass`** (or cycle layouts with `Ctrl+Shift+L` / `Cmd+Shift+L`).
+- Open **Glass & Wallpaper Studio**: click the sparkles icon (`✨`) in the bottom-left sidebar footer.
+- Custom wallpapers picked via the studio are copied to `~/.config/herdr-app/backgrounds/custom-wallpaper-*` so package updates or reinstalls never overwrite them.
+
+## License
+
+[MIT](LICENSE)
