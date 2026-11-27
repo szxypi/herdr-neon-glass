@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, layout, shared, readTextFile, appHome, checking } from "herdr";
+import { spaces, agents, machines, theme, run, window, keys, layout, shared, readTextFile, appHome, checking } from "herdr";
 
 function withAlpha(c, hex) {
   if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return c;
@@ -81,9 +81,13 @@ export default class StatusWarm extends View {
     }
     if (this.panels[space.id] === now) return;
     this.panels[space.id] = now;
+    // Spaces of a machine that is still loading or offline are not listed: keep their choice.
     const liveIds = new Set(sp.map((s) => s.id));
+    const waiting = new Set(machines().filter((m) => m.layout !== "ready").map((m) => m.name ?? null));
     for (const id of Object.keys(this.panels)) {
-      if (!liveIds.has(id)) delete this.panels[id];
+      const slash = id.indexOf("/");
+      const machine = slash < 0 ? null : id.slice(0, slash);
+      if (!liveIds.has(id) && !waiting.has(machine)) delete this.panels[id];
     }
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }

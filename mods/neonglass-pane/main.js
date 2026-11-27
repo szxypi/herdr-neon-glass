@@ -98,6 +98,9 @@ export default class PaneWarm extends View {
       .border_color(headBorder)
       .text_size(12.5)
       .on_click(() => run("pane.focus", { pane }))
+      .on_mouse_down("left", (e) => {
+        if (e.click_count === 2) run("pane.zoom", { pane });
+      })
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(240).font_semibold().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(Boolean(cwdText), (el) =>

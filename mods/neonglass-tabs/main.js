@@ -47,6 +47,14 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+// Agent tab names look like "1 · prod › 🤖7 task": tab number, optional branch and the count of
+// working sub-agents. The tab shows them as a clean index, a dim branch and a count next to the status.
+function titleParts(name) {
+  const m = /^(\d+) · (?:([^\s›]+) › )?(?:🤖(\d+) ?)?(.+)$/u.exec(name ?? "");
+  if (!m) return { index: null, branch: null, agents: 0, text: name };
+  return { index: m[1], branch: m[2] ?? null, agents: Number(m[3] ?? 0), text: m[4] };
+}
+
 export default class TabsWarm extends View {
   init() {
     this.pressedId = null;
@@ -108,25 +116,50 @@ export default class TabsWarm extends View {
         .child(glyph);
 
     const leads = leadPanes(panes());
-    const dividerColor = withAlpha(t.input, "aa");
-    const hoverBg = withAlpha(t.hover, "d0");
+    const dividerColor = withAlpha(t.border, "cc");
+
+    const closeBtn = (c) =>
+      div()
+        .id(`close-${c.id}`)
+        .size(18)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stop)
+        .on_mouse_up("left", stop)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          run("tab.close", { id: c.id });
+        })
+        .child(svg("mods/pane/close.svg").size(10.5));
 
     const item = (c, i) => {
       const lead = leads.get(c.id);
       const program = lead?.program;
       const name = label(c, lead);
+      const title = titleParts(name);
       const next = shown[i + 1];
-      const showDivider = Boolean(next) && !c.active && !next.active && this.hoveredId !== c.id && this.hoveredId !== next.id;
+      const hovered = this.hoveredId === c.id;
+      const showDivider = Boolean(next) && !c.active && !next.active && !hovered && this.hoveredId !== next.id;
+      const statusColor = c.status === "working" || c.status === "blocked" || c.status === "done" ? t[c.status] : null;
+      const showClose = c.active || hovered;
+      const showStatus = Boolean(statusColor) && (c.active || !hovered);
+
       const pill = h_flex()
         .id(`tab-${c.id}`)
         .flex_1()
         .min_w(0)
         .h(28)
-        .px(10)
+        .pl(10)
+        .pr(showClose ? 6 : 10)
         .gap(6)
         .rounded(8)
         .items_center()
-        .text_size(12.5)
+        .text_size(13)
         .cursor_pointer()
         .tooltip(c.zoomed ? `${name} · Z` : name)
         .when(c.active, (el) =>
@@ -142,7 +175,7 @@ export default class TabsWarm extends View {
             .border_1()
             .border_color("#00000000")
             .text_color(t.muted)
-            .hover((s) => s.bg(hoverBg).text_color(t.foreground)),
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)),
         )
         .on_hover((on, cx) => {
           const nextHover = on ? c.id : this.hoveredId === c.id ? null : this.hoveredId;
@@ -151,10 +184,11 @@ export default class TabsWarm extends View {
             cx.notify();
           }
         })
-        .on_mouse_down("left", (_e, cx) => {
+        .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           this.pressedId = c.id;
           this.pressToken++;
+          if (e.click_count === 2) run("tab.rename", { id: c.id });
         })
         .on_mouse_up("left", (_e, cx) => {
           cx.stop_propagation();
@@ -171,49 +205,62 @@ export default class TabsWarm extends View {
           cx.stop_propagation();
           openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
         })
+        .on_mouse_down("middle", (_e, cx) => {
+          cx.stop_propagation();
+          run("tab.close", { id: c.id });
+        })
         .when(Boolean(program?.icon), (el) =>
           el.child(
             program.tint
-              ? svg(program.icon).size(13.5).flex_none().text_color(c.active ? t.foreground : t.muted)
-              : image(program.icon).size(13.5).flex_none(),
+              ? svg(program.icon).size(14).flex_none().text_color(c.active ? t.foreground : t.muted)
+              : image(program.icon).size(14).flex_none(),
           ),
         )
-        .child(div().flex_1().min_w(0).truncate().child(c.zoomed ? `${name} · Z` : name))
-        .when(c.status === "working", (el) =>
-          el.child(svg("mods/workspace-chrome/spinner.svg").size(11.5).flex_none().text_color(t.working).spin(900)),
-        )
-        .when(c.status === "blocked" || c.status === "done", (el) =>
-          el.child(div().size(6).rounded(3).flex_none().bg(t[c.status])),
-        )
-        .when(c.active, (el) =>
+        .when(Boolean(title.index), (el) =>
           el.child(
             div()
-              .id(`close-${c.id}`)
-              .size(18)
               .flex_none()
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(4)
-              .text_color(t.muted)
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_mouse_down("left", stop)
-              .on_mouse_up("left", stop)
-              .on_click((_e, cx) => {
-                cx.stop_propagation();
-                run("tab.close", { id: c.id });
-              })
-              .child(svg("mods/pane/close.svg").size(11)),
+              .text_size(12)
+              .font_medium()
+              .text_color(c.active ? t.muted : t.dim)
+              .child(`${title.index} ·`),
           ),
-        );
+        )
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(4)
+            .items_center()
+            .when(Boolean(title.branch), (el) =>
+              el.child(div().flex_none().text_size(12).font_normal().text_color(t.dim).child(`${title.branch} ›`)),
+            )
+            .child(div().flex_1().min_w(0).truncate().child(c.zoomed ? `${title.text} · Z` : title.text)),
+        )
+        .when(showStatus, (el) =>
+          el.child(
+            h_flex()
+              .flex_none()
+              .gap(3)
+              .items_center()
+              .text_size(11)
+              .font_semibold()
+              .text_color(statusColor)
+              .when(c.status === "working", (s) => s.child(svg("mods/workspace-chrome/spinner.svg").size(11.5).spin(900)))
+              .when(c.status !== "working", (s) => s.child(div().size(6).rounded(3).bg(statusColor)))
+              .when(title.agents > 0, (s) => s.child(String(title.agents))),
+          ),
+        )
+        .when(showClose, (el) => el.child(closeBtn(c)));
+
       return h_flex()
         .flex_none()
-        .min_w(116)
-        .max_w(next ? 236 : 228)
+        .min_w(120)
+        .max_w(next ? 346 : 340)
         .items_center()
         .child(pill)
         .when(Boolean(next), (el) =>
-          el.child(div().w(2).h(14).mx(3).rounded(1).flex_none().bg(showDivider ? dividerColor : "#00000000")),
+          el.child(div().w(1).h(14).mx(3).flex_none().bg(showDivider ? dividerColor : "#00000000")),
         );
     };
 
@@ -231,7 +278,6 @@ export default class TabsWarm extends View {
     return h_flex()
       .size_full()
       .min_w(0)
-      .bg(withAlpha(t.raised, "35"))
       .pl(lightsPadding)
       .pr(10)
       .gap(6)
@@ -280,8 +326,23 @@ export default class TabsWarm extends View {
         el
           .child(vsep())
           .child(iconBtn("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(15) : "−", "Minimize", () => run("window.minimize")))
-          .child(iconBtn("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(15) : "□", w.maximized ? "Restore" : "Maximize", () => run("window.maximize")))
-          .child(iconBtn("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(15) : svg("mods/pane/close.svg").size(12.5), "Close", () => run("window.close"), true)),
+          .child(
+            iconBtn(
+              "maximize",
+              w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(15) : "□",
+              w.maximized ? "Restore" : "Maximize",
+              () => run("window.maximize"),
+            ),
+          )
+          .child(
+            iconBtn(
+              "close-window",
+              w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(15) : svg("mods/pane/close.svg").size(12.5),
+              "Close",
+              () => run("window.close"),
+              true,
+            ),
+          ),
       );
   }
 }

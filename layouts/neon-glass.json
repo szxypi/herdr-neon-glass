@@ -8,13 +8,17 @@
   ],
   "preview": "layouts/neon-glass.svg",
   "theme": "neon-glass",
-  "window_blur": true,
+  "window_blur": false,
   "terminal_opacity": 0,
   "background": {
     "image": "mods/neonglass-studio/backgrounds/neon-liquid-glass.jpg",
     "fit": "cover"
   },
   "colors": {
+    "background": "#151929",
+    "selection": "#2f385c",
+    "ansi0": "#1b2036",
+    "ansi8": "#b2bedb",
     "canvas": "#0708128a",
     "chrome": "#0c0f1fd8",
     "surface": "#141930d0",
@@ -109,13 +113,7 @@
           "size": {
             "px": 42
           },
-          "background": {
-            "gradient": [
-              "#141930d8",
-              "#0c0f1fd0"
-            ],
-            "angle": 175
-          },
+          "background": "#12172cd8",
           "radius": 12,
           "border": {
             "width": 1,

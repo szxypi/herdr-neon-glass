@@ -65,7 +65,23 @@ const whereKey = (machine, cwd) => JSON.stringify([machine ?? null, cwd || ""]);
 
 const FALLBACK = 60000;
 const AT_ONCE = 6;
+const GIT_TIMEOUT = 8000;
+const MACHINES_EVERY = 120000;
 const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+
+// Remote space ids carry a "machine/" prefix; local ids have none.
+const machineOfId = (id) => {
+  const i = id.indexOf("/");
+  return i < 0 ? null : id.slice(0, i);
+};
+
+// Machines whose spaces are not listed yet (loading or offline). State saved for
+// their spaces is kept until they are ready again.
+function notReadyMachines() {
+  const out = new Set();
+  for (const m of machines()) if (m.layout !== "ready") out.add(m.name ?? null);
+  return out;
+}
 
 async function both(a, b) {
   const done = await Promise.allSettled([a, b]);
@@ -201,7 +217,7 @@ export default class SidebarWarm extends View {
     if (checking()) return;
     this.refreshMachines(cx);
     this.tickGit(cx);
-    cx.timer.every(30000, (cx) => this.refreshMachines(cx));
+    cx.timer.every(MACHINES_EVERY, (cx) => this.refreshMachines(cx));
     cx.timer.every(5000, (cx) => this.tickGit(cx));
     cx.timer.every(30000, (cx) => {
       if (window()?.visible !== false && this.hoveredAgent) cx.notify();
@@ -216,6 +232,11 @@ export default class SidebarWarm extends View {
 
   toggleFoldSpace(id, cx) {
     if (!this.foldedSpaces.delete(id)) this.foldedSpaces.add(id);
+    const live = new Set(spaces().map((s) => s.id));
+    const waiting = notReadyMachines();
+    for (const f of this.foldedSpaces) {
+      if (!live.has(f) && !waiting.has(machineOfId(f))) this.foldedSpaces.delete(f);
+    }
     localStorage.setItem("spaces.folded", JSON.stringify([...this.foldedSpaces]));
     cx.notify();
   }
@@ -391,22 +412,36 @@ export default class SidebarWarm extends View {
     const sameInfo = (a, b) =>
       a === b ||
       (Boolean(a) && Boolean(b) && a.branch === b.branch && a.ahead === b.ahead && a.behind === b.behind && a.repo === b.repo);
-    try {
-      const common = await exec("git", [...GIT_READ, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on });
-      if (common.code !== 0) {
-        if (!/not a git repository/i.test(common.stderr)) {
-          this.unsure.add(key);
-          this.git[key] ??= null;
-        } else {
-          this.git[key] = null;
-        }
-        return !sameInfo(prev, this.git[key]);
-      }
-      const repo = common.stdout.replace(/\r?\n$/, "");
-      const [branch, counts] = await both(
-        exec("git", [...GIT_READ, "symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", [...GIT_READ, "rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
+    const opts = { cwd, on, timeout: GIT_TIMEOUT };
+    const readHead = () =>
+      both(
+        exec("git", [...GIT_READ, "symbolic-ref", "-q", "HEAD"], opts),
+        exec("git", [...GIT_READ, "rev-list", "--left-right", "--count", "HEAD...@{upstream}"], opts),
       );
+    try {
+      // A folder already known as a repo skips the repo lookup. `symbolic-ref -q`
+      // exits 1 on a detached HEAD; any higher code means the lookup must run again.
+      let repo = prev?.repo ? JSON.parse(prev.repo)[1] : null;
+      let branch = null;
+      let counts = null;
+      if (repo) {
+        [branch, counts] = await readHead();
+        if (branch.code > 1) repo = null;
+      }
+      if (!repo) {
+        const common = await exec("git", [...GIT_READ, "rev-parse", "--path-format=absolute", "--git-common-dir"], opts);
+        if (common.code !== 0) {
+          if (!/not a git repository/i.test(common.stderr)) {
+            this.unsure.add(key);
+            this.git[key] ??= null;
+          } else {
+            this.git[key] = null;
+          }
+          return !sameInfo(prev, this.git[key]);
+        }
+        repo = common.stdout.replace(/\r?\n$/, "");
+        [branch, counts] = await readHead();
+      }
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const next = {
         branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)",
@@ -599,10 +634,11 @@ export default class SidebarWarm extends View {
     const savedColors = shared("space.colors") ?? {};
     const kept = {};
     const colorCounts = new Map(palette.map((c) => [c, 0]));
+    const waiting = notReadyMachines();
     let savedLen = 0;
     for (const [id, col] of Object.entries(savedColors)) {
       savedLen++;
-      if (ids.has(id)) {
+      if (ids.has(id) || waiting.has(machineOfId(id))) {
         kept[id] = col;
         if (colorCounts.has(col)) colorCounts.set(col, colorCounts.get(col) + 1);
       }
@@ -672,7 +708,12 @@ export default class SidebarWarm extends View {
     const localHasSpaces = sp.some((w) => !w.machine);
     const singleMachine = !localHasSpaces && remoteMachines.length === 1 ? remoteMachines[0] : null;
     const selectedServer = typeof shared("neonglass.machine") === "string" ? shared("neonglass.machine") : null;
-    const filterByServer = Boolean(selectedServer && selectedServer !== "all");
+    // A saved server that no longer exists shows every space instead of an empty list.
+    const knownServer =
+      selectedServer === "__local__" ||
+      remoteMachines.includes(selectedServer) ||
+      machines().some((m) => m.name === selectedServer);
+    const filterByServer = Boolean(selectedServer && selectedServer !== "all" && knownServer);
     const visibleSp = filterByServer
       ? sp.filter((w) => (selectedServer === "__local__" ? !w.machine : w.machine === selectedServer))
       : sp;
@@ -873,15 +914,16 @@ export default class SidebarWarm extends View {
             }
           })
           .on_mouse_up("left", (_e, cx) => {
+            if (this.pressed === null) return;
             const from = this.pressed;
             const over = this.over;
             this.pressed = null;
             this.over = null;
             this.pressToken++;
-            if (from !== null && over === w.id && from !== w.id) {
+            if (over === w.id && from !== w.id) {
               const idx = spIndexById.get(w.id);
               if (idx !== undefined) run("space.move", { id: from, index: idx + 1 });
-            } else {
+            } else if (from === w.id) {
               run("space.select", { id: w.id });
             }
             cx.notify();
@@ -1426,7 +1468,7 @@ export default class SidebarWarm extends View {
               .border_1()
               .border_color(segTrackBorder)
               .items_center()
-              .child(segBtn("all", "All", visibleSp.length, this.filter === "all"))
+              .child(segBtn("all", "All", visibleList.length, this.filter === "all"))
               .child(segBtn("active", "Active", activeVisibleAgentCount, this.filter === "active", activeVisibleAgentCount > 0 ? t.working : null)),
           )
           .child(

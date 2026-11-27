@@ -11,10 +11,10 @@ A liquid-glass Herdr layout, dark high-contrast `neon-glass` theme, unified Spac
 - **Mods**:
   - `neonglass-chrome` — frosted brand header, multi-machine server switcher, bottom Space/Agents view switch, and quick launch buttons
   - `neonglass-sidebar` — unified Space cards with nested live Agents, `All / Active` filter, inline branch icon + name + ahead/behind count, drag-to-reorder, and narrow rail mode
-  - `neonglass-tabs` — frosted glass tab bar with scroll-wheel switching, drag-to-reorder, and native Windows/macOS controls
-  - `neonglass-pane` — smoked-glass pane header with program icon, folder pill, agent status badges, and split/zoom/close controls
+  - `neonglass-tabs` — flat frosted tab bar matching the sidebar tone with double-click rename, middle-click close, hover close button, scroll-wheel switching, drag-to-reorder, and native Windows/macOS controls
+  - `neonglass-pane` — smoked-glass pane header with program icon, folder pill, agent status badges, double-click zoom, and split/zoom/close controls
   - `neonglass-status` — status strip with machine, space, branch, active agent counters, Files/Changes drawer toggles, and search/command palette triggers
-  - `neonglass-studio` — live Glass & Wallpaper Studio popup with 6 glass presets (including `macOS 27 Liquid Glass` with obsidian graphite chrome, top-down 180° specular lighting, `14px` corners, pure-white hairlines, `1.55×` vibrancy saturation, and Apple dark-mode accents), local wallpaper picker with live thumbnail preview, Frosted Glass texture toggle + 4-level strength (`25% / 55% / 80% / 100%` Gaussian backdrop blur + 1:1 micro-grain + satin sheen), 4-level terminal dark scrim (`78% / 88% / 93% / 97%`), glass translucency, and specular rim controls (bundles 3 built-in wallpapers in `mods/neonglass-studio/backgrounds/`)
+  - `neonglass-studio` — live Glass & Wallpaper Studio popup with 6 glass presets (including `macOS 27 Liquid Glass` with obsidian graphite chrome, top-down 180° specular lighting, `14px` corners, pure-white hairlines, `1.55×` vibrancy saturation, and Apple dark-mode accents), local wallpaper picker with auto-normalization and live thumbnail preview, Frosted Glass texture toggle + 5-level strength (`10%` Soft Focus / `25% / 55% / 80% / 100%` backdrop diffusion + micro-grain + satin sheen, non-blocking prewarm cache), 4-level terminal dark scrim (`78% / 88% / 93% / 97%`), glass translucency, and specular rim controls (bundles 3 built-in wallpapers in `mods/neonglass-studio/backgrounds/`)
 
 ## Install
 

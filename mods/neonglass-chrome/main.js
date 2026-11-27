@@ -29,6 +29,14 @@ function machineKey(name) {
   return name ? name : "__local__";
 }
 
+// The server the sidebar filters by: "all", a listed machine key, or null when
+// nothing valid is saved (a removed machine counts as nothing saved).
+function selectedServer(list) {
+  const key = shared("neonglass.machine");
+  if (typeof key !== "string") return null;
+  return key === "all" || list.some((m) => m.key === key) ? key : null;
+}
+
 function withAlpha(c, hex) {
   if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return c;
   const base = c.slice(0, 7);
@@ -74,7 +82,7 @@ export default class ChromeWarm extends View {
         } catch {}
       });
     }
-    if (_props?.machineMenu && !checking()) {
+    if (!_props?.footer && !checking()) {
       cx.spawn(async (cx) => {
         try {
           const r = await hc(["machine", "ls", "--json"]);
@@ -148,7 +156,7 @@ export default class ChromeWarm extends View {
     if (props()?.machineMenu) {
       const sp = spaces();
       const list = this.collectMachines(sp);
-      const selectedKey = typeof shared("neonglass.machine") === "string" ? shared("neonglass.machine") : null;
+      const selectedKey = selectedServer(list);
       const activeSpace = sp.find((s) => s.active);
       const effectiveKey = selectedKey ?? (activeSpace ? machineKey(activeSpace.machine ?? null) : (list[0]?.key ?? "__local__"));
       const overlayId = props()?.overlay;
@@ -443,7 +451,7 @@ export default class ChromeWarm extends View {
     const blockedCount = agents().filter((a) => a.status === "blocked").length;
     const sp = spaces();
     const machineList = this.collectMachines(sp);
-    const selectedKey = typeof shared("neonglass.machine") === "string" ? shared("neonglass.machine") : null;
+    const selectedKey = selectedServer(machineList);
     const activeSpace = sp.find((s) => s.active);
     const currentMachine =
       selectedKey === "all"
