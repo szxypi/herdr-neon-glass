@@ -1,6 +1,6 @@
 // Glass & Wallpaper Studio for Neon Glass:
-// - Preset glass modes (Neon Liquid Glass, Aurora Frost, Desktop Blur, Night Glass, Readable Frost)
-// - Frosted glass texture (Gaussian backdrop diffusion + 1:1 micro-frost grain + panel satin sheen) with toggle & 4-level strength
+// - Preset glass modes (Neon Liquid Glass, macOS 27 Liquid Glass, Aurora Frost, Desktop Blur, Night Glass, Readable Frost)
+// - Frosted glass texture (Gaussian backdrop diffusion + 1:1 micro-frost grain + saturation boost + satin sheen) with toggle & 4-level strength
 // - Independent terminal dark scrim (78% / 88% / 93% / 97%) to preserve readability over bright wallpapers
 // - Specular rim intensity control & custom local wallpaper picker with live thumbnail preview
 
@@ -73,6 +73,39 @@ const PRESETS = [
     sidebarTop: "#141930",
     sidebarBot: "#0c0f1f",
     paneHex: "#090b16",
+  },
+  {
+    id: "macos27",
+    label: "macOS 27 液态玻璃",
+    desc: "Golden Gate 石墨磨砂 + 顶部白高光 + Apple 系统蓝",
+    swatch: ["#0a84ff", "#363639"],
+    windowBlur: true,
+    background: { image: "mods/neonglass-studio/backgrounds/macos27-liquid-glass.jpg", fit: "cover" },
+    sidebarTop: "#363639",
+    sidebarBot: "#222225",
+    paneHex: "#18181b",
+    canvasHex: "#0c0c0e",
+    frostTintTop: "#ffffff",
+    frostTintBot: "#e5e5ea",
+    angleSidebar: 180,
+    angleBar: 180,
+    radius: 14,
+    panelRadius: 12,
+    saturate: 1.55,
+    rimStyle: "white",
+    defaultScrim: "medium",
+    accentColors: {
+      accent: "#0a84ff",
+      working: "#ff9f0a",
+      done: "#30d158",
+      blocked: "#ff453a",
+    },
+    controlColors: {
+      raised: "#ffffff24",
+      raisedFrost: "#ffffff28",
+      hover: "#ffffff1a",
+      selected: "#ffffff30",
+    },
   },
   {
     id: "aurora",
@@ -151,6 +184,13 @@ const RIMS = {
   crisp: { label: "晶莹", border: "#b8f0ff5c", input: "#b8f0ff78" },
 };
 
+// Neutral pure-white specular hairlines for macOS 27 Liquid Glass (--lb-control-border / --lg-hairline-dark).
+const WHITE_RIMS = {
+  soft: { label: "柔和", border: "#ffffff1c", input: "#ffffff30" },
+  liquid: { label: "液态", border: "#ffffff2c", input: "#ffffff44" },
+  crisp: { label: "晶莹", border: "#ffffff42", input: "#ffffff5c" },
+};
+
 function findNode(node, id) {
   if (!node) return null;
   if (node.id === id) return node;
@@ -177,9 +217,16 @@ export default class GlassWarm extends View {
     const raw = shared("neonglass.studio");
     const base = raw && typeof raw === "object" ? raw : {};
     const preset = typeof base.preset === "string" ? base.preset : "neon";
-    const defaultScrim = preset === "custom" || preset === "readable" ? "strong" : "clear";
+    const basePreset =
+      typeof base.basePreset === "string" && PRESETS.some((x) => x.id === base.basePreset)
+        ? base.basePreset
+        : preset !== "custom" && PRESETS.some((x) => x.id === preset)
+          ? preset
+          : "neon";
+    const defaultScrim = preset === "custom" || preset === "readable" ? "strong" : preset === "macos27" ? "medium" : "clear";
     return {
       preset,
+      basePreset,
       depth: base.depth in DEPTHS ? base.depth : "balanced",
       scrim: base.scrim in SCRIMS ? base.scrim : defaultScrim,
       frostEnabled: typeof base.frostEnabled === "boolean" ? base.frostEnabled : true,
@@ -215,13 +262,15 @@ export default class GlassWarm extends View {
     });
   }
 
-  async ensureFrostedImage(srcRel, frostKey) {
+  async ensureFrostedImage(srcRel, frostKey, saturate = 1.0) {
     const extMatch = /\.([a-zA-Z0-9]+)$/.exec(srcRel);
     const ext = (extMatch?.[1] ?? "").toLowerCase();
     if (!RASTER_FROST_EXTS.has(ext)) return srcRel;
 
     const f = FROSTS[frostKey] ?? FROSTS.medium;
-    const cacheRel = `backgrounds/frost-cache/${fileStem(srcRel)}-${frostKey}-v1.jpg`;
+    const satVal = Number.isFinite(saturate) && saturate > 0 ? saturate : 1.0;
+    const satTag = Math.abs(satVal - 1.0) > 0.01 ? `-s${Math.round(satVal * 100)}` : "";
+    const cacheRel = `backgrounds/frost-cache/${fileStem(srcRel)}-${frostKey}${satTag}-v1.jpg`;
     const isWin = window()?.platform === "windows";
     const sep = isWin ? "\\" : "/";
     const home = appHome();
@@ -254,6 +303,8 @@ export default class GlassWarm extends View {
           String(f.grain),
           "-FrostLift",
           String(f.lift),
+          "-Saturate",
+          String(satVal),
         ],
         { timeout: 60000 },
       );
@@ -264,7 +315,7 @@ export default class GlassWarm extends View {
     const scriptAbs = toAbs("mods/neonglass-studio/frost.py");
     const res = await exec(
       "python3",
-      [scriptAbs, srcAbs, dstAbs, String(f.radius), String(f.grain), String(f.lift)],
+      [scriptAbs, srcAbs, dstAbs, String(f.radius), String(f.grain), String(f.lift), String(satVal)],
       { timeout: 60000 },
     );
     if (res.code !== 0) return srcRel;
@@ -285,24 +336,45 @@ export default class GlassWarm extends View {
       const doc = JSON.parse(rawText);
 
       const isCustom = nextState.preset === "custom" && Boolean(nextState.customImage);
-      const p = PRESETS.find((x) => x.id === nextState.preset) ?? PRESETS[0];
+      const basePresetId =
+        !isCustom && PRESETS.some((x) => x.id === nextState.preset)
+          ? nextState.preset
+          : typeof nextState.basePreset === "string" && PRESETS.some((x) => x.id === nextState.basePreset)
+            ? nextState.basePreset
+            : "neon";
+      const p = PRESETS.find((x) => x.id === (isCustom ? basePresetId : nextState.preset)) ?? PRESETS[0];
       const depthKey = nextState.preset === "readable" && nextState.depth === "clear" ? "deep" : nextState.depth;
-      let scrimKey = nextState.scrim in SCRIMS ? nextState.scrim : isCustom ? "strong" : "clear";
+      let scrimKey = nextState.scrim in SCRIMS ? nextState.scrim : isCustom ? "strong" : (p.defaultScrim ?? "clear");
       if (p.forceScrim && (scrimKey === "clear" || scrimKey === "medium")) scrimKey = p.forceScrim;
 
       const frostEnabled = typeof nextState.frostEnabled === "boolean" ? nextState.frostEnabled : true;
       const frostKey = nextState.frostLevel in FROSTS ? nextState.frostLevel : "medium";
-      const effectiveState = { ...nextState, depth: depthKey, scrim: scrimKey, frostEnabled, frostLevel: frostKey };
+      const effectiveState = {
+        ...nextState,
+        basePreset: basePresetId,
+        depth: depthKey,
+        scrim: scrimKey,
+        frostEnabled,
+        frostLevel: frostKey,
+      };
 
       const d = DEPTHS[depthKey] ?? DEPTHS.balanced;
       const s = SCRIMS[scrimKey] ?? SCRIMS.strong;
       const f = FROSTS[frostKey] ?? FROSTS.medium;
-      const r = RIMS[effectiveState.rim] ?? RIMS.liquid;
+      const rimMap = p.rimStyle === "white" ? WHITE_RIMS : RIMS;
+      const r = rimMap[effectiveState.rim] ?? rimMap.liquid;
       const cardTop = isCustom ? d.customTop : d.cardTop;
       const cardBot = isCustom ? d.customBot : d.cardBot;
-      const topHex = frostEnabled ? mixHex(p.sidebarTop, "#dceeff", f.sheen) : p.sidebarTop;
-      const botHex = frostEnabled ? mixHex(p.sidebarBot, "#b8d6ff", f.sheen * 0.45) : p.sidebarBot;
+      const frostTintTop = p.frostTintTop ?? "#dceeff";
+      const frostTintBot = p.frostTintBot ?? "#b8d6ff";
+      const topHex = frostEnabled ? mixHex(p.sidebarTop, frostTintTop, f.sheen) : p.sidebarTop;
+      const botHex = frostEnabled ? mixHex(p.sidebarBot, frostTintBot, f.sheen * 0.45) : p.sidebarBot;
       const rimBorder = frostEnabled ? mixHex(r.border.slice(0, 7), "#ffffff", f.sheen * 1.4) + r.border.slice(7) : r.border;
+      const surfaceRadius = p.radius ?? 12;
+      const panelRadius = p.panelRadius ?? 10;
+      const angleSidebar = p.angleSidebar ?? 162;
+      const angleBar = p.angleBar ?? 175;
+      const saturate = p.saturate ?? 1.0;
 
       doc.window_blur = effectiveState.preset === "desktop" ? frostEnabled : p.windowBlur;
       doc.terminal_opacity = 0;
@@ -311,20 +383,28 @@ export default class GlassWarm extends View {
         doc.background = frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214";
       } else {
         const baseImage = isCustom ? effectiveState.customImage : p.background.image;
-        const resolvedImage = frostEnabled ? await this.ensureFrostedImage(baseImage, frostKey) : baseImage;
+        const resolvedImage = frostEnabled ? await this.ensureFrostedImage(baseImage, frostKey, saturate) : baseImage;
         doc.background = { image: resolvedImage, fit: "cover" };
       }
+
+      const canvasBase = p.canvasHex ?? "#070812";
+      const ctrl = p.controlColors ?? {
+        raised: "#ffffff24",
+        raisedFrost: "#ffffff28",
+        hover: "#ffffff16",
+        selected: "#ffffff28",
+      };
 
       // Keep colors.background unset so 6-char theme.background matches prompt glass without 8-char alpha-to-black IME artifacts.
       const nextColors = {
         ...(doc.colors ?? {}),
-        canvas: effectiveState.preset === "desktop" ? (frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214") : isCustom ? "#0708128a" : "#07081266",
+        canvas: effectiveState.preset === "desktop" ? (frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214") : `${canvasBase}${isCustom ? "8a" : "66"}`,
         chrome: `${botHex}${cardTop}`,
         surface: `${topHex}${cardBot}`,
         popover: `${topHex}ec`,
-        raised: frostEnabled ? "#ffffff28" : "#ffffff24",
-        hover: "#ffffff16",
-        selected: "#ffffff28",
+        raised: frostEnabled ? ctrl.raisedFrost : ctrl.raised,
+        hover: ctrl.hover,
+        selected: ctrl.selected,
         border: rimBorder,
         input: r.input,
       };
@@ -332,35 +412,48 @@ export default class GlassWarm extends View {
       delete nextColors.foreground;
       delete nextColors.muted;
       delete nextColors.dim;
+      if (p.accentColors) {
+        Object.assign(nextColors, p.accentColors);
+      } else {
+        delete nextColors.accent;
+        delete nextColors.working;
+        delete nextColors.done;
+        delete nextColors.blocked;
+      }
       doc.colors = nextColors;
 
       const sidebar = findNode(doc, "sidebar");
       if (sidebar) {
-        sidebar.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 162 };
+        sidebar.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: angleSidebar };
+        sidebar.radius = surfaceRadius;
         sidebar.border = { width: 1, color: rimBorder };
         sidebar.shadow = frostEnabled ? "lg" : "md";
       }
 
       const tabs = findNode(doc, "tabs");
       if (tabs) {
-        tabs.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 175 };
+        tabs.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: angleBar };
+        tabs.radius = surfaceRadius;
         tabs.border = { width: 1, color: rimBorder };
       }
 
       const status = findNode(doc, "status");
       if (status) {
-        status.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 175 };
+        status.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: angleBar };
+        status.radius = surfaceRadius;
         status.border = { width: 1, color: rimBorder };
       }
 
       const panel = findNode(doc, "panel");
       if (panel) {
         panel.background = `${botHex}${isCustom ? "ea" : "cc"}`;
+        panel.radius = panelRadius;
       }
 
       const main = findNode(doc, "main");
       if (main?.content?.pane) {
         main.content.pane.background = `${p.paneHex}${s.alpha}`;
+        main.content.pane.radius = surfaceRadius;
         delete main.content.pane.border;
         delete main.content.pane.focus;
       }
@@ -507,7 +600,7 @@ export default class GlassWarm extends View {
     return v_flex()
       .size_full()
       .p(12)
-      .gap(9)
+      .gap(8)
       .overflow_y_scrollbar()
       .bg(t.popover)
       .text_color(t.foreground)
@@ -543,7 +636,7 @@ export default class GlassWarm extends View {
       )
       .child(
         v_flex()
-          .gap(5)
+          .gap(4)
           .child(div().text_size(11.5).text_color(t.dim).child("玻璃预设"))
           .children(
             PRESETS.map((p) => {
@@ -574,8 +667,9 @@ export default class GlassWarm extends View {
                     {
                       ...st,
                       preset: p.id,
+                      basePreset: p.id,
                       depth: p.forceDepth ?? st.depth,
-                      scrim: p.forceScrim ?? (st.preset === "custom" ? "clear" : st.scrim),
+                      scrim: p.forceScrim ?? p.defaultScrim ?? (st.preset === "custom" ? "clear" : st.scrim),
                     },
                     cx,
                   ),

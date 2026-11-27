@@ -8,9 +8,9 @@ import subprocess
 import sys
 
 
-def render_pil(src: str, dst: str, radius: int, grain: int, lift: float) -> bool:
+def render_pil(src: str, dst: str, radius: int, grain: int, lift: float, saturate: float) -> bool:
     try:
-        from PIL import Image, ImageFilter
+        from PIL import Image, ImageEnhance, ImageFilter
     except ImportError:
         return False
 
@@ -20,6 +20,8 @@ def render_pil(src: str, dst: str, radius: int, grain: int, lift: float) -> bool
     if im.width != out_w or im.height != out_h:
         im = im.resize((out_w, out_h), Image.LANCZOS)
     blurred = im.filter(ImageFilter.GaussianBlur(radius=max(1.0, radius * 0.65)))
+    if abs(saturate - 1.0) > 0.001:
+        blurred = ImageEnhance.Color(blurred).enhance(saturate)
 
     try:
         import numpy as np
@@ -41,12 +43,13 @@ def render_pil(src: str, dst: str, radius: int, grain: int, lift: float) -> bool
     return True
 
 
-def render_magick(src: str, dst: str, radius: int, grain: int) -> bool:
+def render_magick(src: str, dst: str, radius: int, grain: int, saturate: float) -> bool:
     exe = shutil.which("magick") or shutil.which("convert")
     if not exe:
         return False
     sigma = max(1.0, radius * 0.6)
     noise_att = round(min(0.35, grain / 45.0), 3)
+    sat_pct = round(saturate * 100.0, 1)
     cmd = [
         exe,
         src,
@@ -54,6 +57,8 @@ def render_magick(src: str, dst: str, radius: int, grain: int) -> bool:
         "1920x1920>",
         "-blur",
         f"0x{sigma:.1f}",
+        "-modulate",
+        f"100,{sat_pct},100",
         "-attenuate",
         str(noise_att),
         "+noise",
@@ -67,16 +72,17 @@ def render_magick(src: str, dst: str, radius: int, grain: int) -> bool:
 
 def main() -> int:
     if len(sys.argv) < 6:
-        sys.stderr.write("Usage: frost.py <src> <dst> <radius> <grain> <lift>\n")
+        sys.stderr.write("Usage: frost.py <src> <dst> <radius> <grain> <lift> [saturate]\n")
         return 2
     src, dst = sys.argv[1], sys.argv[2]
     radius = int(float(sys.argv[3]))
     grain = int(float(sys.argv[4]))
     lift = float(sys.argv[5])
+    saturate = float(sys.argv[6]) if len(sys.argv) > 6 else 1.0
     pathlib.Path(dst).parent.mkdir(parents=True, exist_ok=True)
-    if render_pil(src, dst, radius, grain, lift):
+    if render_pil(src, dst, radius, grain, lift, saturate):
         return 0
-    if render_magick(src, dst, radius, grain):
+    if render_magick(src, dst, radius, grain, saturate):
         return 0
     sys.stderr.write("Neither Pillow nor ImageMagick is installed for backdrop frosting.\n")
     return 1

@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory = $true)][string]$Dst,
   [int]$Radius = 22,
   [int]$Grain = 7,
-  [double]$FrostLift = 0.03
+  [double]$FrostLift = 0.03,
+  [double]$Saturate = 1.0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,7 +90,7 @@ public static class HerdrFrostGlass {
     }
   }
 
-  public static void Render(string srcPath, string dstPath, int radius, int grain, double frostLift) {
+  public static void Render(string srcPath, string dstPath, int radius, int grain, double frostLift, double saturate) {
     string parent = Path.GetDirectoryName(dstPath);
     if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
     using (var orig = new Bitmap(srcPath)) {
@@ -148,9 +149,16 @@ public static class HerdrFrostGlass {
               seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
               int n = grain > 0 ? (int)(seed % (uint)(grain * 2 + 1)) - grain : 0;
               int idx = x * 3;
-              int b0 = (int)(rowBuf[idx] * scale) + lift + n;
-              int g0 = (int)(rowBuf[idx + 1] * scale) + lift + n;
-              int r0 = (int)(rowBuf[idx + 2] * scale) + lift + n;
+              double cb = rowBuf[idx], cg = rowBuf[idx + 1], cr = rowBuf[idx + 2];
+              if (Math.Abs(saturate - 1.0) > 0.001) {
+                double lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+                cr = lum + (cr - lum) * saturate;
+                cg = lum + (cg - lum) * saturate;
+                cb = lum + (cb - lum) * saturate;
+              }
+              int b0 = (int)(cb * scale) + lift + n;
+              int g0 = (int)(cg * scale) + lift + n;
+              int r0 = (int)(cr * scale) + lift + n;
               rowBuf[idx] = (byte)(b0 < 0 ? 0 : (b0 > 255 ? 255 : b0));
               rowBuf[idx + 1] = (byte)(g0 < 0 ? 0 : (g0 > 255 ? 255 : g0));
               rowBuf[idx + 2] = (byte)(r0 < 0 ? 0 : (r0 > 255 ? 255 : r0));
@@ -177,4 +185,4 @@ public static class HerdrFrostGlass {
 "@
 
 Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing
-[HerdrFrostGlass]::Render($Src, $Dst, $Radius, $Grain, $FrostLift)
+[HerdrFrostGlass]::Render($Src, $Dst, $Radius, $Grain, $FrostLift, $Saturate)
