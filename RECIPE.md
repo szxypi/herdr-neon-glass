@@ -14,7 +14,7 @@ A liquid-glass Herdr layout, dark high-contrast `neon-glass` theme, unified Spac
   - `neonglass-tabs` — frosted glass tab bar with scroll-wheel switching, drag-to-reorder, and native Windows/macOS controls
   - `neonglass-pane` — smoked-glass pane header with program icon, folder pill, agent status badges, and split/zoom/close controls
   - `neonglass-status` — status strip with machine, space, branch, active agent counters, Files/Changes drawer toggles, and search/command palette triggers
-  - `neonglass-studio` — live Glass & Wallpaper Studio popup with 5 glass presets, local wallpaper picker with live thumbnail preview, 4-level terminal dark scrim (`78% / 88% / 93% / 97%`), glass translucency, and specular rim controls (bundles 2 built-in wallpapers in `mods/neonglass-studio/backgrounds/`)
+  - `neonglass-studio` — live Glass & Wallpaper Studio popup with 5 glass presets, local wallpaper picker with live thumbnail preview, Frosted Glass texture toggle + 4-level strength (`25% / 55% / 80% / 100%` Gaussian backdrop blur + 1:1 micro-grain + satin sheen), 4-level terminal dark scrim (`78% / 88% / 93% / 97%`), glass translucency, and specular rim controls (bundles 2 built-in wallpapers in `mods/neonglass-studio/backgrounds/`)
 
 ## Install
 

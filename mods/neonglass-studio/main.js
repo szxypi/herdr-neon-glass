@@ -1,10 +1,12 @@
 // Glass & Wallpaper Studio for Neon Glass:
 // - Preset glass modes (Neon Liquid Glass, Aurora Frost, Desktop Blur, Night Glass, Readable Frost)
+// - Frosted glass texture (Gaussian backdrop diffusion + 1:1 micro-frost grain + panel satin sheen) with toggle & 4-level strength
 // - Independent terminal dark scrim (78% / 88% / 93% / 97%) to preserve readability over bright wallpapers
 // - Specular rim intensity control & custom local wallpaper picker with live thumbnail preview
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import * as fs from "fs/promises";
 import {
   theme,
   shared,
@@ -21,11 +23,17 @@ import {
 } from "herdr";
 
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif", "svg"]);
+const RASTER_FROST_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif"]);
 
 function fileBaseName(path) {
   if (typeof path !== "string" || !path) return null;
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? null;
+}
+
+function fileStem(path) {
+  const name = fileBaseName(path) ?? "backdrop";
+  return name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
 function withAlpha(c, hex) {
@@ -35,6 +43,23 @@ function withAlpha(c, hex) {
   if (Number.isNaN(a2)) return c;
   const a1 = c.length === 9 ? parseInt(c.slice(7, 9), 16) / 255 : 1;
   return base + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
+}
+
+function mixHex(a, b, ratio) {
+  if (typeof a !== "string" || typeof b !== "string" || !a.startsWith("#") || !b.startsWith("#") || a.length < 7 || b.length < 7) {
+    return a;
+  }
+  const t = Math.max(0, Math.min(1, ratio));
+  const ar = parseInt(a.slice(1, 3), 16);
+  const ag = parseInt(a.slice(3, 5), 16);
+  const ab = parseInt(a.slice(5, 7), 16);
+  const br = parseInt(b.slice(1, 3), 16);
+  const bg = parseInt(b.slice(3, 5), 16);
+  const bb = parseInt(b.slice(5, 7), 16);
+  const r = Math.round(ar + (br - ar) * t).toString(16).padStart(2, "0");
+  const g = Math.round(ag + (bg - ag) * t).toString(16).padStart(2, "0");
+  const bl = Math.round(ab + (bb - ab) * t).toString(16).padStart(2, "0");
+  return `#${r}${g}${bl}`;
 }
 
 const PRESETS = [
@@ -112,6 +137,14 @@ const SCRIMS = {
   solid: { label: "实底", pct: "97%", alpha: "f7" },
 };
 
+// Frosted glass effect levels: backdrop Gaussian blur radius (at 1920w), 1:1 micro-grain, backdrop satin lift, and panel frost glaze.
+const FROSTS = {
+  light: { label: "轻柔", pct: "25%", radius: 10, grain: 4, lift: 0.015, sheen: 0.04, desktopAlpha: "22" },
+  medium: { label: "均衡", pct: "55%", radius: 22, grain: 7, lift: 0.03, sheen: 0.075, desktopAlpha: "30" },
+  strong: { label: "浓郁", pct: "80%", radius: 40, grain: 10, lift: 0.05, sheen: 0.11, desktopAlpha: "42" },
+  heavy: { label: "厚磨砂", pct: "100%", radius: 68, grain: 13, lift: 0.075, sheen: 0.15, desktopAlpha: "56" },
+};
+
 const RIMS = {
   soft: { label: "柔和", border: "#a8e6ff28", input: "#9cebff40" },
   liquid: { label: "液态", border: "#a8e6ff42", input: "#9cebff5c" },
@@ -149,6 +182,8 @@ export default class GlassWarm extends View {
       preset,
       depth: base.depth in DEPTHS ? base.depth : "balanced",
       scrim: base.scrim in SCRIMS ? base.scrim : defaultScrim,
+      frostEnabled: typeof base.frostEnabled === "boolean" ? base.frostEnabled : true,
+      frostLevel: base.frostLevel in FROSTS ? base.frostLevel : "medium",
       rim: base.rim in RIMS ? base.rim : "liquid",
       customImage: typeof base.customImage === "string" ? base.customImage : null,
       customName: typeof base.customName === "string" ? base.customName : null,
@@ -180,6 +215,62 @@ export default class GlassWarm extends View {
     });
   }
 
+  async ensureFrostedImage(srcRel, frostKey) {
+    const extMatch = /\.([a-zA-Z0-9]+)$/.exec(srcRel);
+    const ext = (extMatch?.[1] ?? "").toLowerCase();
+    if (!RASTER_FROST_EXTS.has(ext)) return srcRel;
+
+    const f = FROSTS[frostKey] ?? FROSTS.medium;
+    const cacheRel = `backgrounds/frost-cache/${fileStem(srcRel)}-${frostKey}-v1.jpg`;
+    const isWin = window()?.platform === "windows";
+    const sep = isWin ? "\\" : "/";
+    const home = appHome();
+    const toAbs = (rel) => `${home}${sep}${rel.split("/").join(sep)}`;
+    const srcAbs = toAbs(srcRel);
+    const dstAbs = toAbs(cacheRel);
+
+    try {
+      if (await fs.exists(dstAbs)) return cacheRel;
+    } catch {}
+
+    if (isWin) {
+      const scriptAbs = toAbs("mods/neonglass-studio/frost.ps1");
+      const res = await exec(
+        "powershell",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptAbs,
+          "-Src",
+          srcAbs,
+          "-Dst",
+          dstAbs,
+          "-Radius",
+          String(f.radius),
+          "-Grain",
+          String(f.grain),
+          "-FrostLift",
+          String(f.lift),
+        ],
+        { timeout: 60000 },
+      );
+      if (res.code !== 0) throw new Error(res.stderr?.trim() || "Frosted backdrop generation failed");
+      return cacheRel;
+    }
+
+    const scriptAbs = toAbs("mods/neonglass-studio/frost.py");
+    const res = await exec(
+      "python3",
+      [scriptAbs, srcAbs, dstAbs, String(f.radius), String(f.grain), String(f.lift)],
+      { timeout: 60000 },
+    );
+    if (res.code !== 0) return srcRel;
+    return cacheRel;
+  }
+
   async runApplyState(nextState, { rethrow = false } = {}) {
     try {
       const sep = window()?.platform === "windows" ? "\\" : "/";
@@ -199,33 +290,42 @@ export default class GlassWarm extends View {
       let scrimKey = nextState.scrim in SCRIMS ? nextState.scrim : isCustom ? "strong" : "clear";
       if (p.forceScrim && (scrimKey === "clear" || scrimKey === "medium")) scrimKey = p.forceScrim;
 
-      const effectiveState = { ...nextState, depth: depthKey, scrim: scrimKey };
+      const frostEnabled = typeof nextState.frostEnabled === "boolean" ? nextState.frostEnabled : true;
+      const frostKey = nextState.frostLevel in FROSTS ? nextState.frostLevel : "medium";
+      const effectiveState = { ...nextState, depth: depthKey, scrim: scrimKey, frostEnabled, frostLevel: frostKey };
+
       const d = DEPTHS[depthKey] ?? DEPTHS.balanced;
       const s = SCRIMS[scrimKey] ?? SCRIMS.strong;
+      const f = FROSTS[frostKey] ?? FROSTS.medium;
       const r = RIMS[effectiveState.rim] ?? RIMS.liquid;
       const cardTop = isCustom ? d.customTop : d.cardTop;
       const cardBot = isCustom ? d.customBot : d.cardBot;
+      const topHex = frostEnabled ? mixHex(p.sidebarTop, "#dceeff", f.sheen) : p.sidebarTop;
+      const botHex = frostEnabled ? mixHex(p.sidebarBot, "#b8d6ff", f.sheen * 0.45) : p.sidebarBot;
+      const rimBorder = frostEnabled ? mixHex(r.border.slice(0, 7), "#ffffff", f.sheen * 1.4) + r.border.slice(7) : r.border;
 
-      doc.window_blur = p.windowBlur;
+      doc.window_blur = effectiveState.preset === "desktop" ? frostEnabled : p.windowBlur;
       doc.terminal_opacity = 0;
 
-      if (isCustom) {
-        doc.background = { image: effectiveState.customImage, fit: "cover" };
+      if (effectiveState.preset === "desktop") {
+        doc.background = frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214";
       } else {
-        doc.background = p.background;
+        const baseImage = isCustom ? effectiveState.customImage : p.background.image;
+        const resolvedImage = frostEnabled ? await this.ensureFrostedImage(baseImage, frostKey) : baseImage;
+        doc.background = { image: resolvedImage, fit: "cover" };
       }
 
       // Keep colors.background unset so 6-char theme.background matches prompt glass without 8-char alpha-to-black IME artifacts.
       const nextColors = {
         ...(doc.colors ?? {}),
-        canvas: effectiveState.preset === "desktop" ? "#080b1218" : isCustom ? "#0708128a" : "#07081266",
-        chrome: `${p.sidebarBot}${cardTop}`,
-        surface: `${p.sidebarTop}${cardBot}`,
-        popover: `${p.sidebarTop}ec`,
-        raised: "#ffffff24",
+        canvas: effectiveState.preset === "desktop" ? (frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214") : isCustom ? "#0708128a" : "#07081266",
+        chrome: `${botHex}${cardTop}`,
+        surface: `${topHex}${cardBot}`,
+        popover: `${topHex}ec`,
+        raised: frostEnabled ? "#ffffff28" : "#ffffff24",
         hover: "#ffffff16",
         selected: "#ffffff28",
-        border: r.border,
+        border: rimBorder,
         input: r.input,
       };
       delete nextColors.background;
@@ -236,25 +336,26 @@ export default class GlassWarm extends View {
 
       const sidebar = findNode(doc, "sidebar");
       if (sidebar) {
-        sidebar.background = { gradient: [`${p.sidebarTop}${cardTop}`, `${p.sidebarBot}${cardBot}`], angle: 162 };
-        sidebar.border = { width: 1, color: r.border };
+        sidebar.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 162 };
+        sidebar.border = { width: 1, color: rimBorder };
+        sidebar.shadow = frostEnabled ? "lg" : "md";
       }
 
       const tabs = findNode(doc, "tabs");
       if (tabs) {
-        tabs.background = { gradient: [`${p.sidebarTop}${cardTop}`, `${p.sidebarBot}${cardBot}`], angle: 175 };
-        tabs.border = { width: 1, color: r.border };
+        tabs.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 175 };
+        tabs.border = { width: 1, color: rimBorder };
       }
 
       const status = findNode(doc, "status");
       if (status) {
-        status.background = { gradient: [`${p.sidebarTop}${cardTop}`, `${p.sidebarBot}${cardBot}`], angle: 175 };
-        status.border = { width: 1, color: r.border };
+        status.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: 175 };
+        status.border = { width: 1, color: rimBorder };
       }
 
       const panel = findNode(doc, "panel");
       if (panel) {
-        panel.background = `${p.sidebarBot}${isCustom ? "ea" : "cc"}`;
+        panel.background = `${botHex}${isCustom ? "ea" : "cc"}`;
       }
 
       const main = findNode(doc, "main");
@@ -313,6 +414,7 @@ export default class GlassWarm extends View {
       const isWin = window()?.platform === "windows";
       const sep = isWin ? "\\" : "/";
       const bgDir = `${appHome()}${sep}backgrounds`;
+      const frostDir = `${bgDir}${sep}frost-cache`;
       const dst = `${bgDir}${sep}${fileName}`;
 
       if (isWin) {
@@ -321,18 +423,19 @@ export default class GlassWarm extends View {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `New-Item -ItemType Directory -Force -Path ${q(bgDir)} | Out-Null; Copy-Item -LiteralPath ${q(src)} -Destination ${q(dst)} -Force -ErrorAction Stop; Get-ChildItem -LiteralPath ${q(bgDir)} -Filter 'custom-wallpaper-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ${q(fileName)} } | Remove-Item -Force -ErrorAction SilentlyContinue`,
+          `New-Item -ItemType Directory -Force -Path ${q(bgDir)} | Out-Null; Copy-Item -LiteralPath ${q(src)} -Destination ${q(dst)} -Force -ErrorAction Stop; Get-ChildItem -LiteralPath ${q(bgDir)} -Filter 'custom-wallpaper-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ${q(fileName)} } | Remove-Item -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath ${q(frostDir)}) { Get-ChildItem -LiteralPath ${q(frostDir)} -Filter 'custom-wallpaper-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }`,
         ]);
         if (res.code !== 0) throw new Error(res.stderr?.trim() || "Copy failed");
       } else {
         const res = await exec("sh", [
           "-c",
-          'mkdir -p "$1" && cp -f "$2" "$3" && find "$1" -maxdepth 1 -name "custom-wallpaper-*" ! -name "$4" -delete',
+          'mkdir -p "$1" && cp -f "$2" "$3" && find "$1" -maxdepth 1 -name "custom-wallpaper-*" ! -name "$4" -delete && ([ -d "$5" ] && find "$5" -maxdepth 1 -name "custom-wallpaper-*" -delete || true)',
           "_",
           bgDir,
           src,
           dst,
           fileName,
+          frostDir,
         ]);
         if (res.code !== 0) throw new Error(res.stderr?.trim() || "Copy failed");
       }
@@ -364,8 +467,9 @@ export default class GlassWarm extends View {
     const segBorder = withAlpha(t.border, "80");
     const isCustomActive = st.preset === "custom" && Boolean(st.customImage);
     const activeScrim = SCRIMS[st.scrim] ?? SCRIMS.strong;
+    const activeFrost = FROSTS[st.frostLevel] ?? FROSTS.medium;
 
-    const seg = (group, entries, activeKey, onPick) =>
+    const seg = (group, entries, activeKey, onPick, disabled = false) =>
       h_flex()
         .p(2)
         .gap(2)
@@ -373,9 +477,10 @@ export default class GlassWarm extends View {
         .bg(segBg)
         .border_1()
         .border_color(segBorder)
+        .when(disabled, (el) => el.opacity(0.48))
         .children(
           entries.map(([k, cfg]) => {
-            const on = activeKey === k;
+            const on = !disabled && activeKey === k;
             return h_flex()
               .id(`${group}-${k}`)
               .flex_1()
@@ -402,7 +507,7 @@ export default class GlassWarm extends View {
     return v_flex()
       .size_full()
       .p(12)
-      .gap(10)
+      .gap(9)
       .overflow_y_scrollbar()
       .bg(t.popover)
       .text_color(t.foreground)
@@ -445,7 +550,7 @@ export default class GlassWarm extends View {
               const on = st.preset === p.id;
               return h_flex()
                 .id(`preset-${p.id}`)
-                .h(42)
+                .h(40)
                 .px(8)
                 .gap(9)
                 .rounded(8)
@@ -504,7 +609,7 @@ export default class GlassWarm extends View {
             el.child(
               h_flex()
                 .id("preset-custom")
-                .h(48)
+                .h(46)
                 .px(8)
                 .gap(9)
                 .rounded(8)
@@ -606,6 +711,67 @@ export default class GlassWarm extends View {
                 .on_click((_e, cx) => this.pickWallpaper(cx))
                 .child(svg("mods/workspace-chrome/folder.svg").size(13.5).mt(1).text_color(t.working))
                 .child("选择本地壁纸作为玻璃底图…"),
+            ),
+          ),
+      )
+      .child(
+        v_flex()
+          .gap(5)
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .child(div().text_size(11.5).text_color(t.dim).child("磨砂玻璃质感"))
+              .child(
+                h_flex()
+                  .gap(8)
+                  .items_center()
+                  .child(
+                    div()
+                      .text_size(11)
+                      .text_color(st.frostEnabled ? t.muted : t.dim)
+                      .child(st.frostEnabled ? activeFrost.pct : "已关闭"),
+                  )
+                  .child(
+                    h_flex()
+                      .id("frost-toggle")
+                      .w(34)
+                      .h(18)
+                      .px(2)
+                      .rounded(9)
+                      .items_center()
+                      .cursor_pointer()
+                      .when(st.frostEnabled, (el) =>
+                        el
+                          .justify_end()
+                          .bg(withAlpha(t.accent, "44"))
+                          .border_1()
+                          .border_color(withAlpha(t.accent, "bb")),
+                      )
+                      .when(!st.frostEnabled, (el) =>
+                        el
+                          .justify_start()
+                          .bg(segBg)
+                          .border_1()
+                          .border_color(segBorder),
+                      )
+                      .on_click((_e, cx) => this.applyState({ ...st, frostEnabled: !st.frostEnabled }, cx))
+                      .child(
+                        div()
+                          .size(12)
+                          .rounded(6)
+                          .bg(st.frostEnabled ? t.accent : t.dim),
+                      ),
+                  ),
+              ),
+          )
+          .child(
+            seg(
+              "frost",
+              Object.entries(FROSTS),
+              st.frostLevel,
+              (k, cx) => this.applyState({ ...st, frostEnabled: true, frostLevel: k }, cx),
+              !st.frostEnabled,
             ),
           ),
       )
