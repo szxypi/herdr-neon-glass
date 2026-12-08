@@ -1,7 +1,7 @@
 // Glass & Wallpaper Studio for Neon Glass:
 // - Preset glass modes (Neon Liquid Glass, macOS 27 Liquid Glass, Aurora Frost, Desktop Blur, Night Glass, Readable Frost)
 // - Synchronous in-memory layout updates via layout.set with latest-wins background frosting and prewarm cache
-// - Frost levels from a full-resolution soft focus (keeps the wallpaper sharp-looking at the window edges while
+// - Frost levels from a 1920px soft focus (keeps the wallpaper crisp at the window edges while
 //   removing line art behind text) up to heavy frost
 // - Lightweight cover-cropped thumbnail preview (168x112 JPEG) to avoid decoding multi-megabyte 4K custom wallpapers in the popup
 // - Independent terminal dark scrim (78% / 88% / 93% / 97%) and specular rim controls
@@ -67,13 +67,40 @@ function fileExt(path) {
   return (m?.[1] ?? "").toLowerCase();
 }
 
+const ALPHA_CACHE = new Map();
 function withAlpha(c, hex) {
   if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return c;
+  const key = `${c}|${hex}`;
+  const hit = ALPHA_CACHE.get(key);
+  if (hit !== undefined) return hit;
   const base = c.slice(0, 7);
   const a2 = parseInt(hex, 16) / 255;
   if (Number.isNaN(a2)) return c;
   const a1 = c.length === 9 ? parseInt(c.slice(7, 9), 16) / 255 : 1;
-  return base + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
+  const out = base + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
+  if (ALPHA_CACHE.size < 256) ALPHA_CACHE.set(key, out);
+  return out;
+}
+
+function invalidateNeonGlassBus() {
+  const b = globalThis[Symbol.for("herdr.neonglass.bus.v4")];
+  if (b) b.invalidate(true);
+}
+
+function cloneJson(v) {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = cloneJson(v[i]);
+    return out;
+  }
+  const out = {};
+  const keys = Object.keys(v);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    out[k] = cloneJson(v[k]);
+  }
+  return out;
 }
 
 function mixHex(a, b, ratio) {
@@ -105,7 +132,7 @@ const PRESETS = [
     sidebarBot: "#0c0f1f",
     paneHex: "#090b16",
     termBg: "#151929",
-    termSelection: "#2f385c",
+    termSelection: "#2858b0",
     termAnsi0: "#1b2036",
     termAnsi8: "#b2bedb",
   },
@@ -121,7 +148,7 @@ const PRESETS = [
     paneHex: "#18181b",
     canvasHex: "#0c0c0e",
     termBg: "#1c1c20",
-    termSelection: "#2c3d55",
+    termSelection: "#245db5",
     termAnsi0: "#242428",
     termAnsi8: "#b8bcc8",
     frostTintTop: "#ffffff",
@@ -157,7 +184,7 @@ const PRESETS = [
     sidebarBot: "#0f131f",
     paneHex: "#0c0f18",
     termBg: "#151b29",
-    termSelection: "#2a3754",
+    termSelection: "#255ab0",
     termAnsi0: "#1b2234",
     termAnsi8: "#b2bedb",
   },
@@ -172,7 +199,7 @@ const PRESETS = [
     sidebarBot: "#0c0f1b",
     paneHex: "#0a0d16",
     termBg: "#141822",
-    termSelection: "#2b354a",
+    termSelection: "#255ab0",
     termAnsi0: "#1b202d",
     termAnsi8: "#b4bdd2",
   },
@@ -187,7 +214,7 @@ const PRESETS = [
     sidebarBot: "#0a1120",
     paneHex: "#090e1a",
     termBg: "#121a2b",
-    termSelection: "#243556",
+    termSelection: "#2054a8",
     termAnsi0: "#182238",
     termAnsi8: "#aebdd9",
   },
@@ -202,7 +229,7 @@ const PRESETS = [
     sidebarBot: "#0e111b",
     paneHex: "#0b0d16",
     termBg: "#15171e",
-    termSelection: "#2d3548",
+    termSelection: "#265ab0",
     termAnsi0: "#1d2029",
     termAnsi8: "#b6bdd0",
     forceDepth: "deep",
@@ -223,16 +250,14 @@ const SCRIMS = {
   solid: { label: "实底", pct: "97%", alpha: "f7" },
 };
 
-// radius: blur radius in output pixels; maxOut: output width cap (default 1920 in the helper);
-// satScale: share of the preset's saturation boost this level applies (default 1).
-// "soft" renders at full resolution with a small blur, so the window edges still look sharp
-// while faces and line art behind terminal text turn into soft color.
+// radius: blur radius in output pixels; maxOut: output width cap scaled to blur strength
+// so heavy frost levels avoid allocating 1080p textures for low-frequency blur.
 const FROSTS = {
-  soft: { label: "柔焦", pct: "10%", radius: 4, grain: 2, lift: 0, sheen: 0.02, desktopAlpha: "1a", maxOut: 2560, satScale: 0.3 },
-  light: { label: "轻柔", pct: "25%", radius: 10, grain: 4, lift: 0.015, sheen: 0.04, desktopAlpha: "22" },
-  medium: { label: "均衡", pct: "55%", radius: 22, grain: 7, lift: 0.03, sheen: 0.075, desktopAlpha: "30" },
-  strong: { label: "浓郁", pct: "80%", radius: 40, grain: 10, lift: 0.05, sheen: 0.11, desktopAlpha: "42" },
-  heavy: { label: "厚磨砂", pct: "100%", radius: 68, grain: 13, lift: 0.075, sheen: 0.15, desktopAlpha: "56" },
+  soft: { label: "柔焦", pct: "10%", radius: 4, grain: 2, lift: 0, sheen: 0.02, desktopAlpha: "1a", maxOut: 1920, satScale: 0.3 },
+  light: { label: "轻柔", pct: "25%", radius: 7, grain: 4, lift: 0.015, sheen: 0.04, desktopAlpha: "22", maxOut: 1280 },
+  medium: { label: "均衡", pct: "55%", radius: 11, grain: 7, lift: 0.03, sheen: 0.075, desktopAlpha: "30", maxOut: 960 },
+  strong: { label: "浓郁", pct: "80%", radius: 13, grain: 10, lift: 0.05, sheen: 0.11, desktopAlpha: "42", maxOut: 640 },
+  heavy: { label: "厚磨砂", pct: "100%", radius: 17, grain: 13, lift: 0.075, sheen: 0.15, desktopAlpha: "56", maxOut: 480 },
 };
 
 const RIMS = {
@@ -372,8 +397,6 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
   const rimBorder = frostEnabled ? mixHex(r.border.slice(0, 7), "#ffffff", f.sheen * 1.4) + r.border.slice(7) : r.border;
   const surfaceRadius = p.radius ?? 12;
   const panelRadius = p.panelRadius ?? 10;
-  const angleSidebar = p.angleSidebar ?? 162;
-  const angleBar = p.angleBar ?? 175;
 
   // Enable OS DWM blur only when the window background is translucent (desktop mode).
   doc.window_blur = effectiveState.preset === "desktop" ? frostEnabled : false;
@@ -397,7 +420,7 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
   const nextColors = {
     ...(doc.colors ?? {}),
     background: p.termBg ?? p.paneHex,
-    selection: p.termSelection ?? "#2e3952",
+    selection: p.termSelection ?? "#245db5",
     ansi0: p.termAnsi0 ?? "#1d202b",
     ansi8: p.termAnsi8 ?? "#b4bed2",
     canvas: effectiveState.preset === "desktop" ? (frostEnabled ? `#0b1020${f.desktopAlpha}` : "#080b1214") : `${canvasBase}${isCustom ? "8a" : "66"}`,
@@ -425,10 +448,10 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
 
   const sidebar = findNode(doc, "sidebar");
   if (sidebar) {
-    sidebar.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: angleSidebar };
+    sidebar.background = `${mixHex(topHex, botHex, 0.5)}${cardTop}`;
     sidebar.radius = surfaceRadius;
     sidebar.border = { width: 1, color: rimBorder };
-    sidebar.shadow = frostEnabled ? "lg" : "md";
+    delete sidebar.shadow;
   }
 
   const tabs = findNode(doc, "tabs");
@@ -437,20 +460,23 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
     tabs.background = `${mixHex(topHex, botHex, 0.25)}${cardTop}`;
     tabs.radius = surfaceRadius;
     tabs.border = { width: 1, color: rimBorder };
-    tabs.shadow = "sm";
+    delete tabs.shadow;
   }
 
   const status = findNode(doc, "status");
   if (status) {
-    status.background = { gradient: [`${topHex}${cardTop}`, `${botHex}${cardBot}`], angle: angleBar };
+    status.background = `${mixHex(topHex, botHex, 0.25)}${cardTop}`;
     status.radius = surfaceRadius;
     status.border = { width: 1, color: rimBorder };
+    delete status.shadow;
   }
 
   const panel = findNode(doc, "panel");
   if (panel) {
     panel.background = `${botHex}${isCustom ? "ea" : "cc"}`;
     panel.radius = panelRadius;
+    panel.border = { width: 1, color: rimBorder };
+    delete panel.shadow;
   }
 
   const main = findNode(doc, "main");
@@ -665,9 +691,10 @@ async function cleanupOldCustomFiles(keepName) {
 function applyLayoutSync(effectiveState, overrideBgImage) {
   const current = layout();
   if (!current || typeof current !== "object") return false;
-  const doc = JSON.parse(JSON.stringify(current));
+  const doc = cloneJson(current);
   patchLayoutDoc(doc, effectiveState, overrideBgImage);
   if (JSON.stringify(doc) !== JSON.stringify(current)) {
+    invalidateNeonGlassBus();
     run("layout.set", { layout: doc });
   }
   return true;
@@ -704,7 +731,7 @@ function sameState(a, b) {
   );
 }
 
-export default class GlassWarm extends View {
+export default class NeonGlassStudio extends View {
   init(_props, cx) {
     this.picking = false;
     this.frosting = false;
@@ -732,20 +759,6 @@ export default class GlassWarm extends View {
         }
       }
     });
-
-    cx.spawn(
-      async () => {
-        await ensureCacheIndexLoaded();
-        const st = this.state();
-        // A legacy wallpaper is re-encoded first; applyState prewarms the new file afterwards.
-        if (isLegacyCustom(st.customImage)) return;
-        const bd = getTargetBackdrop(st);
-        if (bd.baseImage) {
-          await prewarmFrostLevels(bd.baseImage, bd.saturate);
-        }
-      },
-      { owner: null },
-    );
 
     cx.spawn(async (asyncCx) => {
       for (;;) {
@@ -837,6 +850,7 @@ export default class GlassWarm extends View {
 
     const syncOk = applyLayoutSync(effectiveState, immediateBgImage);
     if (!sameState(resolveEffectiveState(shared(STATE_KEY) ?? {}), effectiveState)) {
+      invalidateNeonGlassBus();
       setShared(STATE_KEY, effectiveState);
     }
 
@@ -992,6 +1006,7 @@ export default class GlassWarm extends View {
       if (!applyLayoutSync(nextState, finalBgImage)) {
         await applyLayoutFallback(nextState, finalBgImage);
       }
+      invalidateNeonGlassBus();
       setShared(STATE_KEY, nextState);
 
       // Cleanup older custom files and prewarm remaining frost levels quietly in background.
@@ -1056,7 +1071,7 @@ export default class GlassWarm extends View {
                   .font_medium()
                   .text_color(t.foreground),
               )
-              .when(!on, (el) => el.border_1().border_color("#00000000").text_color(t.dim).hover((s) => s.text_color(t.foreground)))
+              .when(!on, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
               .on_click((_e, cx) => onPick(k, cx))
               .child(cfg.label);
           }),

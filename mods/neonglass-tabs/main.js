@@ -1,74 +1,900 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, layout, settings } from "herdr";
+import {
+  spaces,
+  panes,
+  run,
+  openOverlay,
+  theme,
+  window,
+  layout,
+  layoutOptions,
+  settings,
+  keys,
+  shared,
+  setShared,
+  checking,
+} from "herdr";
 
-function withAlpha(c, hex) {
+const BUS_SYM = Symbol.for("herdr.neonglass.bus.v4");
+const TAB_STATE = new Map();
+const WIN_STATE = new Map();
+const SHELL_STATE = new Map();
+let NEXT_SID = 1;
+
+function withAlphaRaw(c, hex) {
   if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return c;
-  const base = c.slice(0, 7);
   const a2 = parseInt(hex, 16) / 255;
   if (Number.isNaN(a2)) return c;
   const a1 = c.length === 9 ? parseInt(c.slice(7, 9), 16) / 255 : 1;
-  return base + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
+  return c.slice(0, 7) + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
 }
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
+function getBus() {
+  let b = globalThis[BUS_SYM];
+  if (!b) {
+    b = {
+      waveAt: -1,
+      waveId: 0,
+      seen: new Set(),
+      w: Object.create(null),
+      alpha: new Map(),
+      palKey: "",
+      palId: 0,
+      pal: null,
+      termAt: -1,
+      termChildMap: null,
+      termKey: "",
+      termSubSig: "",
+      keysAt: -1,
+      keysVal: null,
+      keysVer: 0,
+      keyFmt: new Map(),
+      updAt: -1,
+      updReady: false,
+      homeVal: null,
+      folders: new Map(),
+      cleanMap: new Map(),
+      partsMap: new Map(),
+      avatarMap: new Map(),
+      extraMachines: [],
+      extraMachinesLoaded: false,
+      extraMachinesBusy: false,
+      extraMachinesRev: 0,
+      endScheduled: false,
+      begin(instId, acx) {
+        const now = performance.now();
+        if (this.waveAt < 0 || this.seen.has(instId) || now - this.waveAt > 2.0) {
+          this.waveAt = now;
+          this.waveId++;
+          this.seen.clear();
+          this.w = Object.create(null);
+          if (acx && !this.endScheduled) {
+            this.endScheduled = true;
+            try {
+              acx.timer.after(0, () => {
+                this.endScheduled = false;
+                this.waveAt = -1;
+                this.seen.clear();
+              });
+            } catch {
+              this.endScheduled = false;
+            }
+          }
+        }
+        this.seen.add(instId);
+        return this;
+      },
+      invalidate(all = false) {
+        this.waveAt = -1;
+        this.seen.clear();
+        if (all) {
+          this.termAt = -1;
+          this.keysAt = -1;
+        }
+      },
+      wave(k, fn) {
+        return k in this.w ? this.w[k] : (this.w[k] = fn());
+      },
+      withAlpha(c, hex) {
+        const key = `${c}|${hex}`;
+        let hit = this.alpha.get(key);
+        if (hit !== undefined) return hit;
+        hit = withAlphaRaw(c, hex);
+        if (this.alpha.size < 512) this.alpha.set(key, hit);
+        return hit;
+      },
+    };
+    globalThis[BUS_SYM] = b;
   }
-  return null;
+  return b;
 }
 
-const clean = (s) =>
-  (s ?? "")
-    .replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "")
-    .trim();
+function doRun(cmd, args) {
+  const structural = cmd.startsWith("layout.") || cmd.startsWith("app.") || cmd.startsWith("window.");
+  getBus().invalidate(structural);
+  return run(cmd, args);
+}
 
-function leadPanes(all) {
-  const leads = new Map();
-  for (const p of all) {
-    if (!p.terminal) continue;
-    const current = leads.get(p.tab);
-    if (!current || (!current.program?.agent && (p.program?.agent || (!current.focused && p.focused)))) {
-      leads.set(p.tab, p);
+function doSetShared(key, value) {
+  getBus().invalidate(false);
+  return setShared(key, value);
+}
+
+function walkLayout(node, out) {
+  if (!node) return;
+  const id = node.id;
+  if (id === "sidebar") out.sidebar = node;
+  else if (id === "panel") out.panel = node;
+  else if (id === "panel-body") out.panelBody = node;
+  if (!out.paneFrame && !node.hidden && node.content?.tab && node.content.pane) {
+    out.paneFrame = node.content.pane;
+  }
+  const ch = node.children;
+  if (ch) {
+    for (let i = 0; i < ch.length; i++) walkLayout(ch[i], out);
+  }
+}
+
+function getLayoutNodes(bus) {
+  return bus.wave("layoutNodes", () => {
+    const root = bus.wave("layout", layout);
+    const out = { root, sidebar: null, panel: null, panelBody: null, paneFrame: null };
+    walkLayout(root, out);
+    return out;
+  });
+}
+
+function getPaneMaps(bus) {
+  return bus.wave("paneMaps", () => {
+    const all = bus.wave("panes", panes);
+    const byId = new Map();
+    const countByTab = new Map();
+    const leads = new Map();
+    for (let i = 0; i < all.length; i++) {
+      const p = all[i];
+      byId.set(p.pane, p);
+      countByTab.set(p.tab, (countByTab.get(p.tab) ?? 0) + 1);
+      if (p.terminal) {
+        const cur = leads.get(p.tab);
+        if (!cur || (!cur.program?.agent && (p.program?.agent || (!cur.focused && p.focused)))) {
+          leads.set(p.tab, p);
+        }
+      }
     }
-  }
-  return leads;
+    return { all, byId, countByTab, leads };
+  });
 }
 
-function label(tab, lead) {
+function getPalette(bus) {
+  return bus.wave("palette", () => {
+    const t = bus.wave("theme", theme);
+    const cur = bus.pal;
+    if (cur) {
+      const pt = cur.t;
+      if (
+        t.background === pt.background &&
+        t.raised === pt.raised &&
+        t.border === pt.border &&
+        t.selected === pt.selected &&
+        t.input === pt.input &&
+        t.accent === pt.accent &&
+        t.working === pt.working &&
+        t.blocked === pt.blocked &&
+        t.chrome === pt.chrome &&
+        t.foreground === pt.foreground &&
+        t.hover === pt.hover
+      ) {
+        return cur;
+      }
+    }
+    const wa = (c, h) => bus.withAlpha(c, h);
+    bus.palId++;
+    bus.pal = {
+      id: bus.palId,
+      t,
+      border80: wa(t.border, "80"),
+      border94: wa(t.border, "94"),
+      border9c: wa(t.border, "9c"),
+      borderaa: wa(t.border, "aa"),
+      borderb2: wa(t.border, "b2"),
+      borderb8: wa(t.border, "b8"),
+      borderc4: wa(t.border, "c4"),
+      borderd0: wa(t.border, "d0"),
+      border66: wa(t.border, "66"),
+      border72: wa(t.border, "72"),
+      raised2a: wa(t.raised, "2a"),
+      raised30: wa(t.raised, "30"),
+      raised35: wa(t.raised, "35"),
+      raised48: wa(t.raised, "48"),
+      raised55: wa(t.raised, "55"),
+      raised5c: wa(t.raised, "5c"),
+      raised80: wa(t.raised, "80"),
+      raised8c: wa(t.raised, "8c"),
+      raisedb0: wa(t.raised, "b0"),
+      chrome60: wa(t.chrome, "60"),
+      selected4c: wa(t.selected, "4c"),
+      selected80: wa(t.selected, "80"),
+      inputd8: wa(t.input, "d8"),
+      blocked26: wa(t.blocked, "26"),
+      blocked28: wa(t.blocked, "28"),
+      blocked33: wa(t.blocked, "33"),
+      blocked66: wa(t.blocked, "66"),
+      working1f: wa(t.working, "1f"),
+      working26: wa(t.working, "26"),
+      done26: wa(t.done, "26"),
+      accent24: wa(t.accent, "24"),
+      accent38: wa(t.accent, "38"),
+      accent55: wa(t.accent, "55"),
+      fg5c: wa(t.foreground, "5c"),
+    };
+    return bus.pal;
+  });
+}
+
+const CLEAN_RE = /^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u;
+const PATH_STRIP_RE = /^[^\p{L}\p{N}~/]+/u;
+const PATH_HEAD_RE = /^[~/]|^[A-Za-z]:\\/;
+const PARTS_RE = /^(\d+) · (?:([^\s›]+) › )?(?:🤖(\d+) ?)?(.+)$/u;
+
+function cleanCached(bus, s) {
+  if (!s) return "";
+  let hit = bus.cleanMap.get(s);
+  if (hit !== undefined) return hit;
+  hit = s.replace(CLEAN_RE, "").trim();
+  if (bus.cleanMap.size >= 256) bus.cleanMap.clear();
+  bus.cleanMap.set(s, hit);
+  return hit;
+}
+
+function titlePartsCached(bus, name) {
+  const key = name ?? "";
+  let hit = bus.partsMap.get(key);
+  if (hit !== undefined) return hit;
+  const m = PARTS_RE.exec(key);
+  hit = m
+    ? { index: m[1], branch: m[2] ?? null, agents: Number(m[3] ?? 0), text: m[4] }
+    : { index: null, branch: null, agents: 0, text: key };
+  if (bus.partsMap.size >= 256) bus.partsMap.clear();
+  bus.partsMap.set(key, hit);
+  return hit;
+}
+
+function label(bus, tab, lead) {
   const prog = lead?.program?.name;
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
-  const live = clean(lead.title);
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
+  const rawTitle = lead.title ?? "";
+  const live = cleanCached(bus, rawTitle);
+  const path = PATH_HEAD_RE.test(rawTitle.replace(PATH_STRIP_RE, ""));
+  const telling =
+    live &&
+    live !== lead.terminal &&
+    live !== prog &&
+    !path &&
+    !live.includes("@") &&
+    live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
-// Agent tab names look like "1 · prod › 🤖7 task": tab number, optional branch and the count of
-// working sub-agents. The tab shows them as a clean index, a dim branch and a count next to the status.
-function titleParts(name) {
-  const m = /^(\d+) · (?:([^\s›]+) › )?(?:🤖(\d+) ?)?(.+)$/u.exec(name ?? "");
-  if (!m) return { index: null, branch: null, agents: 0, text: name };
-  return { index: m[1], branch: m[2] ?? null, agents: Number(m[3] ?? 0), text: m[4] };
+const TAB_MAX_W = 300;
+const TAB_MIN_W = 28;
+const PLUS_BTN_W = 26;
+const AREA_GAP = 4;
+
+function computeTabLayout(count, stripRoom) {
+  if (count <= 0 || stripRoom <= 0) {
+    return { pillW: TAB_MAX_W, dividerW: 2, dividerMargin: 3, overflow: false };
+  }
+  const widthFor = (barW, margin) => {
+    const slotW = barW + margin * 2;
+    return Math.floor((stripRoom - (count - 1) * slotW) / count);
+  };
+  let dividerW = 2;
+  let dividerMargin = 3;
+  let rawW = widthFor(2, 3);
+  if (rawW < 88) {
+    dividerMargin = 1;
+    rawW = widthFor(2, 1);
+  }
+  if (rawW < 44) {
+    dividerW = 1;
+    dividerMargin = 0;
+    rawW = widthFor(1, 0);
+  }
+  const overflow = rawW < TAB_MIN_W;
+  const pillW = Math.min(TAB_MAX_W, Math.max(TAB_MIN_W, rawW));
+  return { pillW, dividerW, dividerMargin, overflow };
 }
 
-export default class TabsWarm extends View {
-  init() {
+const DEFAULT_SIDEBAR_WIDTH = 280;
+const sidebarExpanded = (width) => typeof width === "number" && width >= 160;
+const sidebarRailWidth = (bus) => (bus.wave("window", window)?.platform === "macos" ? 76 : 44);
+const sidebarMode = (bus) => (bus.wave("layoutOptions", layoutOptions).sidebar_button === "hide" ? "hide" : "rail");
+
+function restoreSidebar(sidebar) {
+  const width = sidebar?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+  const saved = shared("sidebar.width");
+  const restored = sidebarExpanded(saved) ? saved : DEFAULT_SIDEBAR_WIDTH;
+  if (!sidebarExpanded(width)) doRun("layout.resize", { id: "sidebar", px: restored });
+  doSetShared("sidebar.collapsed", false);
+  doRun("layout.show", { id: "sidebar" });
+}
+
+const KEY_LABELS = {
+  enter: "Enter",
+  space: "Space",
+  escape: "Esc",
+  tab: "Tab",
+  backspace: "Backspace",
+  delete: "Del",
+};
+
+const SB_ACTIONS = ["layout.toggle:sidebar"];
+
+function ensureKeysFresh(bus) {
+  const now = bus.waveAt >= 0 ? bus.waveAt : performance.now();
+  if (bus.keysAt < 0 || now - bus.keysAt > 10000) {
+    bus.keysAt = now;
+    bus.keysVal = keys();
+    bus.keysVer = (bus.keysVer ?? 0) + 1;
+    bus.keyFmt.clear();
+  }
+}
+
+function getFormattedKeyMulti(bus, layoutSection, mac, actions, fallback) {
+  ensureKeysFresh(bus);
+  const cacheKey = `${layoutSection ?? ""}|${mac ? 1 : 0}|${actions.join(",")}`;
+  const hit = bus.keyFmt.get(cacheKey);
+  if (hit !== undefined) return hit;
+  const allKeys = bus.keysVal;
+  const b =
+    (layoutSection && allKeys.find((k) => k.section === layoutSection && actions.includes(k.action))) ||
+    allKeys.find((k) => k.section === "global" && actions.includes(k.action));
+  let out = fallback;
+  if (b?.keys) {
+    const mod = mac
+      ? { cmd: "⌘", ctrl: "⌃", shift: "⇧", alt: "⌥", option: "⌥" }
+      : { cmd: "Ctrl+", ctrl: "Ctrl+", shift: "Shift+", alt: "Alt+", option: "Alt+" };
+    const parts = b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b.keys.split("-");
+    out = parts
+      .map((p) => {
+        const lower = p.toLowerCase();
+        return mod[lower] ?? KEY_LABELS[lower] ?? p.toUpperCase();
+      })
+      .join("");
+  }
+  bus.keyFmt.set(cacheKey, out);
+  return out;
+}
+
+const stop = (_e, cx) => cx.stop_propagation();
+
+function iconBtn(pal, id, glyph, tip, action, { danger = false, active = false } = {}) {
+  const t = pal.t;
+  return div()
+    .id(id)
+    .size(26)
+    .flex_none()
+    .flex()
+    .items_center()
+    .justify_center()
+    .rounded(6)
+    .when(active, (el) => el.bg(t.selected).border_1().border_color(t.input).text_color(t.foreground))
+    .when(!active, (el) => el.text_color(t.muted))
+    .cursor_pointer()
+    .when(Boolean(tip), (el) => el.tooltip(tip))
+    .hover((s) =>
+      s
+        .bg(danger ? pal.blocked33 : active ? t.raised : t.hover)
+        .text_color(danger ? t.blocked : t.foreground),
+    )
+    .on_mouse_down("left", stop)
+    .on_click(action)
+    .child(glyph);
+}
+
+function buildTabItem(snap, hovered, onHover) {
+  const {
+    pal,
+    c,
+    i,
+    spaceId,
+    name,
+    title,
+    program,
+    hasNext,
+    nextActive,
+    pillW,
+    dividerW,
+    dividerMargin,
+    iconOnly,
+    compact,
+    showBranch,
+    showIndex,
+    showAgentCount,
+    allowHoverClose,
+    closeSize,
+    closeIconSize,
+    owner,
+  } = snap;
+  const t = pal.t;
+  const showDivider = hasNext && !c.active && !nextActive && !hovered;
+  const statusColor = c.status === "working" || c.status === "blocked" || c.status === "done" ? t[c.status] : null;
+  const showClose = allowHoverClose ? c.active || hovered : pillW >= 42 ? c.active : c.active && hovered;
+  const hasStatus = Boolean(statusColor);
+  const useCornerStatus = pillW < 64;
+  const showInlineStatus = !useCornerStatus && hasStatus && (pillW >= 96 ? c.active || !hovered : !showClose);
+  const showCornerStatus = useCornerStatus && hasStatus && !showClose;
+  const showText = !iconOnly && !(showClose && pillW < 64);
+  const showIcon = Boolean(program?.icon) && !(iconOnly && showClose && pillW < 42);
+  const showFallback = !program?.icon && iconOnly && !(showClose && pillW < 42);
+  const basePl = iconOnly ? 0 : pillW < 76 ? 5 : compact ? 6 : pillW < 176 ? 8 : 10;
+  const basePr = iconOnly ? 0 : showClose ? (pillW < 76 ? 3 : compact ? 4 : pillW < 176 ? 5 : 6) : basePl;
+  const pl = c.active || iconOnly ? basePl : basePl + 1;
+  const pr = c.active || iconOnly ? basePr : basePr + 1;
+  const gap = iconOnly ? 2 : pillW < 76 ? 3 : compact ? 4 : pillW < 176 ? 5 : 6;
+  const displayText = c.zoomed ? `${title.text} · Z` : title.text;
+  const hasBranchText = showBranch && Boolean(title.branch);
+
+  const pill = h_flex()
+    .id(`tab-${c.id}`)
+    .relative()
+    .flex_1()
+    .min_w(0)
+    .overflow_hidden()
+    .h(28)
+    .pl(pl)
+    .pr(pr)
+    .gap(gap)
+    .rounded(8)
+    .items_center()
+    .when(iconOnly || !showText, (el) => el.justify_center())
+    .text_size(13)
+    .cursor_pointer()
+    .tooltip(c.zoomed ? `${name} · Z` : name)
+    .when(c.active, (el) => el.bg(t.selected).border_1().border_color(t.input).font_medium().text_color(t.foreground))
+    .when(!c.active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .on_hover(onHover)
+    .on_mouse_down("left", (e, cx) => {
+      cx.stop_propagation();
+      owner.beginPress(c.id, cx);
+      if (e.click_count === 2) doRun("tab.rename", { id: c.id });
+    })
+    .on_mouse_up("left", (_e, cx) => {
+      cx.stop_propagation();
+      owner.finishPress(c.id, i, cx);
+    })
+    .on_mouse_down("right", (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: spaceId } } });
+    })
+    .on_mouse_down("middle", (_e, cx) => {
+      cx.stop_propagation();
+      doRun("tab.close", { id: c.id });
+    })
+    .when(showIcon, (el) =>
+      el.child(
+        program.tint
+          ? svg(program.icon).size(14).flex_none().text_color(c.active ? t.foreground : t.muted)
+          : image(program.icon).size(14).flex_none(),
+      ),
+    )
+    .when(showFallback, (el) =>
+      el.child(
+        div()
+          .flex_none()
+          .text_size(11)
+          .font_medium()
+          .child(title.index ?? [...(title.text || "?")][0] ?? "•"),
+      ),
+    )
+    .when(showIndex && Boolean(title.index), (el) =>
+      el.child(
+        div()
+          .flex_none()
+          .text_size(12)
+          .font_medium()
+          .text_color(c.active ? t.muted : t.dim)
+          .child(`${title.index} ·`),
+      ),
+    )
+    .when(showText && hasBranchText, (el) =>
+      el.child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(4)
+          .items_center()
+          .child(div().flex_none().max_w(88).truncate().text_size(12).font_normal().text_color(t.dim).child(`${title.branch} ›`))
+          .child(div().flex_1().min_w(0).truncate().child(displayText)),
+      ),
+    )
+    .when(showText && !hasBranchText, (el) => el.child(div().flex_1().min_w(0).truncate().child(displayText)))
+    .when(showInlineStatus, (el) =>
+      el.child(
+        h_flex()
+          .flex_none()
+          .gap(3)
+          .items_center()
+          .text_size(11)
+          .font_semibold()
+          .text_color(statusColor)
+          .child(div().size(c.status === "working" ? 6.5 : 6).rounded(c.status === "working" ? 4 : 3).bg(statusColor))
+          .when(showAgentCount && title.agents > 0, (s) => s.child(String(title.agents))),
+      ),
+    )
+    .when(showClose, (el) =>
+      el.child(
+        div()
+          .id(`close-${c.id}`)
+          .size(closeSize)
+          .flex_none()
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded(5)
+          .text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_mouse_down("left", stop)
+          .on_mouse_up("left", stop)
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            doRun("tab.close", { id: c.id });
+          })
+          .child(svg("mods/pane/close.svg").size(closeIconSize)),
+      ),
+    )
+    .when(showCornerStatus, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(statusColor)));
+
+  return h_flex()
+    .w_full()
+    .items_center()
+    .child(pill)
+    .when(hasNext, (el) =>
+      el.child(
+        div()
+          .w(dividerW)
+          .h(dividerW > 1 ? 16 : 14)
+          .mx(dividerMargin)
+          .rounded(1)
+          .flex_none()
+          .bg(showDivider ? pal.fg5c : "#00000000"),
+      ),
+    );
+}
+
+class TabSlotView extends View {
+  init(p) {
+    this.sid = p?.sid;
+  }
+  render() {
+    const entry = TAB_STATE.get(this.sid);
+    if (!entry?.snap) return div();
+    return buildTabItem(entry.snap, entry.hovered, (on, cx) => {
+      if (entry.hovered !== on) {
+        entry.hovered = on;
+        cx.notify();
+      }
+    });
+  }
+}
+
+function buildWinControls(snap) {
+  const { pal, isWin, maximized } = snap;
+  return h_flex()
+    .flex_none()
+    .gap(6)
+    .items_center()
+    .child(div().w(1).h(14).mx(4).flex_none().bg(pal.borderb2))
+    .child(iconBtn(pal, "minimize", isWin ? svg("mods/tabs/win-min.svg").size(15) : "−", "Minimize", () => doRun("window.minimize")))
+    .child(
+      iconBtn(
+        pal,
+        "maximize",
+        isWin ? svg(`mods/tabs/${maximized ? "win-restore" : "win-max"}.svg`).size(15) : "□",
+        maximized ? "Restore" : "Maximize",
+        () => doRun("window.maximize"),
+      ),
+    )
+    .child(
+      iconBtn(
+        pal,
+        "close-window",
+        isWin ? svg("mods/tabs/win-close.svg").size(15) : svg("mods/pane/close.svg").size(12.5),
+        "Close",
+        () => doRun("window.close"),
+        { danger: true },
+      ),
+    );
+}
+
+class WinControlsSlot extends View {
+  init(p) {
+    this.sid = p?.sid;
+  }
+  render() {
+    const snap = WIN_STATE.get(this.sid);
+    return snap ? buildWinControls(snap) : div();
+  }
+}
+
+function buildShell(snap) {
+  const {
+    pal,
+    owner,
+    lightsPadding,
+    buttons,
+    isDragging,
+    sidebarHidden,
+    sidebar,
+    sbTip,
+    overflow,
+    activeIdx,
+    itemSpecs,
+    winGate,
+  } = snap;
+  const items = new Array(itemSpecs.length);
+  for (let i = 0; i < itemSpecs.length; i++) {
+    const sp = itemSpecs[i];
+    const childEl = sp.slot ? sp.slot.ent : buildTabItem(sp.snap, false, () => {});
+    items[i] = div()
+      .w(sp.itemW)
+      .when(overflow, (el) => el.flex_none())
+      .when(!overflow, (el) => el.flex_shrink_1().min_w(0))
+      .child(childEl);
+  }
+  return h_flex()
+    .size_full()
+    .min_w(0)
+    .pl(lightsPadding)
+    .pr(10)
+    .gap(6)
+    .items_center()
+    .when(isDragging, (el) =>
+      el.on_window_mouse_up("left", (_e, cx) => {
+        if (owner.pressedId === null) return;
+        const token = owner.pressToken;
+        cx.spawn(async (acx) => {
+          await acx.sleep(1);
+          if (owner.pressToken === token && owner.pressedId !== null) {
+            owner.pressedId = null;
+            owner.notifyRoot();
+          }
+        });
+      }),
+    )
+    .on_scroll_wheel((e) => owner.wheel(e))
+    .when(sidebarHidden, (el) =>
+      el.child(
+        iconBtn(pal, "restore-sidebar", svg("mods/workspace-chrome/sidebar.svg").size(14.5), sbTip, () => restoreSidebar(sidebar)),
+      ),
+    )
+    .child(
+      h_flex()
+        .id("tab-area")
+        .flex_1()
+        .min_w(0)
+        .h_full()
+        .items_center()
+        .gap(AREA_GAP)
+        .on_size_change((size, cx) => {
+          const nextW = Math.floor(size.width);
+          if (nextW > 0 && nextW !== owner.areaWidth) {
+            owner.areaWidth = nextW;
+            owner.notifyRoot(cx);
+          }
+        })
+        .child(
+          h_flex()
+            .id("tab-strip")
+            .flex_initial()
+            .min_w(0)
+            .h_full()
+            .items_center()
+            .gap(0)
+            .when(overflow, (el) =>
+              el
+                .overflow_x_scroll()
+                .track_scroll(owner.scroll)
+                .on_size_change((_size, cx) => {
+                  if (activeIdx >= 0) {
+                    owner.scroll.scroll_to_item(activeIdx);
+                    owner.notifyRoot(cx);
+                  }
+                }),
+            )
+            .when(!overflow, (el) => el.overflow_hidden())
+            .children(items),
+        )
+        .child(
+          iconBtn(pal, "tab-new", svg("mods/workspace-chrome/plus.svg").size(13.5), "New tab (Ctrl+Shift+T)", () =>
+            openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
+          ),
+        ),
+    )
+    .when(buttons, (el) => el.child(div().flex_none().child(winGate.ent)));
+}
+
+class ShellSlot extends View {
+  init(p) {
+    this.sid = p?.sid;
+  }
+  render() {
+    const snap = SHELL_STATE.get(this.sid);
+    return snap ? buildShell(snap) : div();
+  }
+}
+
+class Reconciler {
+  constructor(cx, checkMode) {
+    this.acx = cx;
+    this.checkMode = checkMode;
+    this.queue = new Set();
+    this.growTabNeed = 0;
+    this.onGrowTabs = null;
+    this.notifySelf = false;
+    this.scheduled = false;
+    this.closed = false;
+  }
+
+  flush() {
+    if (this.scheduled || this.checkMode || this.closed) return;
+    this.scheduled = true;
+    try {
+      this.acx.timer.after(0, (tcx) => {
+        this.scheduled = false;
+        if (this.closed) return;
+        if (this.growTabNeed > 0 && this.onGrowTabs) {
+          const need = this.growTabNeed;
+          this.growTabNeed = 0;
+          try {
+            this.onGrowTabs(tcx, need);
+          } catch {}
+        }
+        if (this.queue.size > 0) {
+          const batch = [...this.queue];
+          this.queue.clear();
+          for (let i = 0; i < batch.length; i++) {
+            try {
+              tcx.notify(batch[i]);
+            } catch {}
+          }
+        }
+        if (this.notifySelf) {
+          this.notifySelf = false;
+          try {
+            tcx.notify();
+          } catch {}
+        }
+      });
+    } catch {
+      this.scheduled = false;
+    }
+  }
+
+  schedule(ent) {
+    this.queue.add(ent);
+    this.flush();
+  }
+
+  notifyRoot() {
+    this.notifySelf = true;
+    this.flush();
+  }
+
+  requestTabs(need) {
+    if (need > this.growTabNeed) {
+      this.growTabNeed = need;
+      this.flush();
+    }
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+class PooledSingleSlot {
+  constructor(cx, SlotClass, sid, reconciler) {
+    this.sid = sid;
+    this.rec = reconciler;
+    this.ent = cx.new(SlotClass, { sid });
+    this.sig = null;
+  }
+
+  update(sig, forceNotify = false) {
+    if (this.sig === null) {
+      this.sig = sig;
+      if (forceNotify) this.rec.schedule(this.ent);
+      return this.ent;
+    }
+    if (sig !== this.sig || forceNotify) {
+      this.sig = sig;
+      this.rec.schedule(this.ent);
+    }
+    return this.ent;
+  }
+}
+
+const INITIAL_TAB_POOL = 12;
+
+export default class NeonGlassTabs extends View {
+  init(_props, cx) {
     this.pressedId = null;
     this.pressToken = 0;
-    this.hoveredId = null;
+    this.areaWidth = 0;
     this.scroll = ScrollHandle.new();
     this.selected = null;
     this.selectedIndex = -1;
+    this.shownIds = [];
+    this._qPrev = [];
+    this._qLen = -1;
+    this._kVer = -1;
+    this._kLayout = null;
+    this._kMac = null;
+    this._sbTip = "Show sidebar (Ctrl+Shift+B)";
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.sid = `ngt-${NEXT_SID++}`;
+    this.winSid = `${this.sid}-win`;
+
+    const isCheck = checking();
+    this.rec = new Reconciler(cx, isCheck);
+    this.shellGate = new PooledSingleSlot(cx, ShellSlot, this.sid, this.rec);
+    this.winGate = new PooledSingleSlot(cx, WinControlsSlot, this.winSid, this.rec);
+    this.winMounted = false;
+    this.tabSlots = [];
+    this.tabSids = [];
+    this.mountedTabCount = 0;
+    for (let i = 0; i < INITIAL_TAB_POOL; i++) {
+      this.addTabSlot(cx);
+    }
+    this.rec.onGrowTabs = (acx, need) => {
+      const target = Math.min(64, need + 4);
+      while (this.tabSlots.length < target) this.addTabSlot(acx);
+      acx.notify();
+    };
+  }
+
+  addTabSlot(cx) {
+    const sid = `${this.sid}-t${this.tabSlots.length}`;
+    this.tabSids.push(sid);
+    TAB_STATE.set(sid, { snap: null, hovered: false });
+    this.tabSlots.push(new PooledSingleSlot(cx, TabSlotView, sid, this.rec));
+  }
+
+  notifyRoot() {
+    this.rec?.notifyRoot();
+  }
+
+  beginPress(tabId) {
+    this.pressedId = tabId;
+    this.pressToken++;
+    this.notifyRoot();
+  }
+
+  finishPress(tabId, index) {
+    const fromId = this.pressedId;
+    this.pressedId = null;
+    this.pressToken++;
+    if (fromId && fromId !== tabId && this.shownIds.includes(fromId)) {
+      doRun("tab.move", { id: fromId, index: index + 1 });
+    } else {
+      doRun("tab.select", { id: tabId });
+    }
+    this.notifyRoot();
+  }
+
+  close() {
+    this.rec?.close();
+    SHELL_STATE.delete(this.sid);
+    WIN_STATE.delete(this.winSid);
+    for (let i = 0; i < this.tabSids.length; i++) TAB_STATE.delete(this.tabSids[i]);
   }
 
   wheel(e) {
     if (e.delta_lines) {
-      if (e.delta_lines.y) run(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
+      if (e.delta_lines.y) doRun(e.delta_lines.y > 0 ? "tab.prev" : "tab.next");
       return;
     }
     const s = this.swipe;
@@ -81,268 +907,268 @@ export default class TabsWarm extends View {
     s.acc -= Math.sign(s.acc) * need;
     s.steps++;
     s.last = now;
-    run(e.delta.y > 0 ? "tab.prev" : "tab.next");
+    doRun(e.delta.y > 0 ? "tab.prev" : "tab.next");
+  }
+
+  syncSidebar(bus, sidebar) {
+    const previous = this.sidebarMode;
+    const mode = (this.sidebarMode = sidebarMode(bus));
+    if (!sidebar || checking()) return;
+    const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+    if (mode === "hide" && !sidebarExpanded(width) && (previous === "rail" || sidebar.hidden)) {
+      if (previous === "rail" && !sidebar.hidden) doRun("layout.hide", { id: "sidebar" });
+      const saved = shared("sidebar.width");
+      doRun("layout.resize", { id: "sidebar", px: sidebarExpanded(saved) ? saved : DEFAULT_SIDEBAR_WIDTH });
+    } else if (mode === "rail" && previous === "hide" && sidebar.hidden) {
+      if (sidebarExpanded(width)) doSetShared("sidebar.width", width);
+      doRun("layout.resize", { id: "sidebar", px: sidebarRailWidth(bus) });
+      doRun("layout.show", { id: "sidebar" });
+    }
   }
 
   render() {
-    const t = theme();
-    const space = spaces().find((p) => p.active);
+    const bus = getBus().begin("neonglass-tabs", this.rec?.checkMode ? null : this.rec?.acx);
+    const pal = getPalette(bus);
+    const sp = bus.wave("spaces", spaces);
+    const space = bus.wave("activeSpace", () => sp.find((p) => p.active) ?? null);
     const shown = space?.tabs ?? [];
+
+    const nodes = getLayoutNodes(bus);
+    const root = nodes.root;
+    const sidebar = nodes.sidebar;
+    this.syncSidebar(bus, sidebar);
+
+    const w = bus.wave("window", window);
+    const isFullscreen = Boolean(w?.fullscreen);
+    const mac = w?.platform === "macos";
+    const isWin = w?.platform === "windows";
+    const buttons = Boolean(w?.buttons);
+    const maximized = Boolean(w?.maximized);
+
+    const layoutName = shared("layout");
+    ensureKeysFresh(bus);
+    if (this._kVer !== bus.keysVer || this._kLayout !== layoutName || this._kMac !== mac) {
+      const layoutSection = typeof layoutName === "string" && layoutName ? `layout:${layoutName}` : null;
+      const sbKey = getFormattedKeyMulti(bus, layoutSection, mac, SB_ACTIONS, mac ? "⌘⇧B" : "Ctrl+Shift+B");
+      this._sbTip = `Show sidebar (${sbKey})`;
+      this._kVer = bus.keysVer;
+      this._kLayout = layoutName;
+      this._kMac = mac;
+    }
+    const sbTip = this._sbTip;
+
+    const zoom = bus.wave("settings", settings)?.zoom || 1;
+    const lightsPadding =
+      mac && w?.titlebar === "none" && !isFullscreen && root?.traffic_lights
+        ? Math.max(8, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+        : 8;
+
+    const areaW = this.areaWidth > 0 ? Math.floor(this.areaWidth / zoom) : 0;
+    const leads = getPaneMaps(bus).leads;
+    const spaceId = space?.id ?? "";
+    const isDragging = this.pressedId !== null;
+    const sidebarHidden = Boolean(sidebar?.hidden);
+    const pooledTabs = Math.min(shown.length, this.tabSlots.length);
+
+    if (this._qLen >= 0 && this.shellGate.sig !== null) {
+      const prev = this._qPrev;
+      const expectLen = 12 + shown.length * 11;
+      if (
+        this._qLen === expectLen &&
+        prev[0] === pal.id &&
+        prev[1] === lightsPadding &&
+        prev[2] === areaW &&
+        prev[3] === buttons &&
+        prev[4] === isWin &&
+        prev[5] === maximized &&
+        prev[6] === isDragging &&
+        prev[7] === sidebarHidden &&
+        prev[8] === sbTip &&
+        prev[9] === spaceId &&
+        prev[10] === shown.length &&
+        prev[11] === pooledTabs
+      ) {
+        let k = 12;
+        let same = true;
+        for (let i = 0; i < shown.length; i++) {
+          const c = shown[i];
+          const lead = leads.get(c.id);
+          const prog = lead?.program;
+          if (
+            prev[k++] !== c.id ||
+            prev[k++] !== c.active ||
+            prev[k++] !== c.zoomed ||
+            prev[k++] !== c.status ||
+            prev[k++] !== c.named ||
+            prev[k++] !== c.name ||
+            prev[k++] !== lead?.title ||
+            prev[k++] !== lead?.terminal ||
+            prev[k++] !== prog?.key ||
+            prev[k++] !== prog?.icon ||
+            prev[k++] !== prog?.tint
+          ) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return this.shellGate.ent;
+      }
+    }
+
+    const saveQuick = () => {
+      if (this.shellGate.sig === null) {
+        this._qLen = -1;
+        return;
+      }
+      const prev = this._qPrev;
+      let k = 0;
+      prev[k++] = pal.id;
+      prev[k++] = lightsPadding;
+      prev[k++] = areaW;
+      prev[k++] = buttons;
+      prev[k++] = isWin;
+      prev[k++] = maximized;
+      prev[k++] = isDragging;
+      prev[k++] = sidebarHidden;
+      prev[k++] = sbTip;
+      prev[k++] = spaceId;
+      prev[k++] = shown.length;
+      prev[k++] = pooledTabs;
+      for (let i = 0; i < shown.length; i++) {
+        const c = shown[i];
+        const lead = leads.get(c.id);
+        const prog = lead?.program;
+        prev[k++] = c.id;
+        prev[k++] = c.active;
+        prev[k++] = c.zoomed;
+        prev[k++] = c.status;
+        prev[k++] = c.named;
+        prev[k++] = c.name;
+        prev[k++] = lead?.title;
+        prev[k++] = lead?.terminal;
+        prev[k++] = prog?.key;
+        prev[k++] = prog?.icon;
+        prev[k++] = prog?.tint;
+      }
+      this._qLen = k;
+    };
+
     const activeIdx = shown.findIndex((tab) => tab.active);
     const activeId = shown[activeIdx]?.id ?? null;
+    const stripRoom = areaW > 0 ? Math.max(0, areaW - PLUS_BTN_W - AREA_GAP) : 0;
+    const { pillW, dividerW, dividerMargin, overflow } = computeTabLayout(shown.length, stripRoom);
+    const dividerSlotW = dividerW + dividerMargin * 2;
+    const iconOnly = pillW < 48;
+    const compact = pillW < 124;
+    const showBranch = pillW >= 176;
+    const showIndex = pillW >= 124;
+    const showAgentCount = pillW >= 110;
+    const allowHoverClose = pillW >= 76;
+    const closeSize = compact ? 16 : 18;
+    const closeIconSize = compact ? 9.5 : 10.5;
 
     if (activeId !== this.selected || activeIdx !== this.selectedIndex) {
       this.selected = activeId;
       this.selectedIndex = activeIdx;
-      if (activeIdx >= 0) this.scroll.scroll_to_item(activeIdx);
+      if (overflow && activeIdx >= 0) this.scroll.scroll_to_item(activeIdx);
     }
 
-    const stop = (_e, cx) => cx.stop_propagation();
-    const iconBtn = (id, glyph, tip, action, danger = false) =>
-      div()
-        .id(id)
-        .size(26)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(6)
-        .text_color(t.muted)
-        .cursor_pointer()
-        .when(Boolean(tip), (el) => el.tooltip(tip))
-        .hover((s) => s.bg(danger ? withAlpha(t.blocked, "33") : t.hover).text_color(danger ? t.blocked : t.foreground))
-        .on_mouse_down("left", stop)
-        .on_click(action)
-        .child(glyph);
+    if (shown.length > this.tabSlots.length) {
+      this.rec.requestTabs(shown.length);
+    }
 
-    const leads = leadPanes(panes());
-    const dividerColor = withAlpha(t.border, "cc");
-
-    const closeBtn = (c) =>
-      div()
-        .id(`close-${c.id}`)
-        .size(18)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(5)
-        .text_color(t.muted)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", stop)
-        .on_mouse_up("left", stop)
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          run("tab.close", { id: c.id });
-        })
-        .child(svg("mods/pane/close.svg").size(10.5));
-
-    const item = (c, i) => {
+    const shownIds = new Array(shown.length);
+    const tabSigs = new Array(shown.length);
+    const tabSnaps = new Array(shown.length);
+    for (let i = 0; i < shown.length; i++) {
+      const c = shown[i];
+      shownIds[i] = c.id;
       const lead = leads.get(c.id);
-      const program = lead?.program;
-      const name = label(c, lead);
-      const title = titleParts(name);
+      const program = lead?.program ?? null;
+      const name = label(bus, c, lead);
+      const title = titlePartsCached(bus, name);
       const next = shown[i + 1];
-      const hovered = this.hoveredId === c.id;
-      const showDivider = Boolean(next) && !c.active && !next.active && !hovered && this.hoveredId !== next.id;
-      const statusColor = c.status === "working" || c.status === "blocked" || c.status === "done" ? t[c.status] : null;
-      const showClose = c.active || hovered;
-      const showStatus = Boolean(statusColor) && (c.active || !hovered);
+      const hasNext = Boolean(next);
+      const nextActive = Boolean(next?.active);
+      tabSigs[i] = `${c.id}|${c.active ? 1 : 0}|${c.zoomed ? 1 : 0}|${c.status ?? ""}|${name}|${program?.icon ?? ""}|${program?.tint ? 1 : 0}|${hasNext ? 1 : 0}|${nextActive ? 1 : 0}|${pillW}|${dividerW}|${dividerMargin}|${pal.id}`;
+      tabSnaps[i] = {
+        pal,
+        c,
+        i,
+        spaceId,
+        name,
+        title,
+        program,
+        hasNext,
+        nextActive,
+        pillW,
+        dividerW,
+        dividerMargin,
+        iconOnly,
+        compact,
+        showBranch,
+        showIndex,
+        showAgentCount,
+        allowHoverClose,
+        closeSize,
+        closeIconSize,
+        owner: this,
+      };
+    }
+    this.shownIds = shownIds;
 
-      const pill = h_flex()
-        .id(`tab-${c.id}`)
-        .flex_1()
-        .min_w(0)
-        .h(28)
-        .pl(10)
-        .pr(showClose ? 6 : 10)
-        .gap(6)
-        .rounded(8)
-        .items_center()
-        .text_size(13)
-        .cursor_pointer()
-        .tooltip(c.zoomed ? `${name} · Z` : name)
-        .when(c.active, (el) =>
-          el
-            .bg(t.selected)
-            .border_1()
-            .border_color(t.input)
-            .font_medium()
-            .text_color(t.foreground),
-        )
-        .when(!c.active, (el) =>
-          el
-            .border_1()
-            .border_color("#00000000")
-            .text_color(t.muted)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)),
-        )
-        .on_hover((on, cx) => {
-          const nextHover = on ? c.id : this.hoveredId === c.id ? null : this.hoveredId;
-          if (nextHover !== this.hoveredId) {
-            this.hoveredId = nextHover;
-            cx.notify();
-          }
-        })
-        .on_mouse_down("left", (e, cx) => {
-          cx.stop_propagation();
-          this.pressedId = c.id;
-          this.pressToken++;
-          if (e.click_count === 2) run("tab.rename", { id: c.id });
-        })
-        .on_mouse_up("left", (_e, cx) => {
-          cx.stop_propagation();
-          const fromId = this.pressedId;
-          this.pressedId = null;
-          this.pressToken++;
-          if (fromId && fromId !== c.id && shown.some((x) => x.id === fromId)) {
-            run("tab.move", { id: fromId, index: i + 1 });
-          } else {
-            run("tab.select", { id: c.id });
-          }
-        })
-        .on_mouse_down("right", (_e, cx) => {
-          cx.stop_propagation();
-          openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
-        })
-        .on_mouse_down("middle", (_e, cx) => {
-          cx.stop_propagation();
-          run("tab.close", { id: c.id });
-        })
-        .when(Boolean(program?.icon), (el) =>
-          el.child(
-            program.tint
-              ? svg(program.icon).size(14).flex_none().text_color(c.active ? t.foreground : t.muted)
-              : image(program.icon).size(14).flex_none(),
-          ),
-        )
-        .when(Boolean(title.index), (el) =>
-          el.child(
-            div()
-              .flex_none()
-              .text_size(12)
-              .font_medium()
-              .text_color(c.active ? t.muted : t.dim)
-              .child(`${title.index} ·`),
-          ),
-        )
-        .child(
-          h_flex()
-            .flex_1()
-            .min_w(0)
-            .gap(4)
-            .items_center()
-            .when(Boolean(title.branch), (el) =>
-              el.child(div().flex_none().text_size(12).font_normal().text_color(t.dim).child(`${title.branch} ›`)),
-            )
-            .child(div().flex_1().min_w(0).truncate().child(c.zoomed ? `${title.text} · Z` : title.text)),
-        )
-        .when(showStatus, (el) =>
-          el.child(
-            h_flex()
-              .flex_none()
-              .gap(3)
-              .items_center()
-              .text_size(11)
-              .font_semibold()
-              .text_color(statusColor)
-              .when(c.status === "working", (s) => s.child(svg("mods/workspace-chrome/spinner.svg").size(11.5).spin(900)))
-              .when(c.status !== "working", (s) => s.child(div().size(6).rounded(3).bg(statusColor)))
-              .when(title.agents > 0, (s) => s.child(String(title.agents))),
-          ),
-        )
-        .when(showClose, (el) => el.child(closeBtn(c)));
+    const winSig = `${isWin ? 1 : 0}|${maximized ? 1 : 0}|${pal.id}`;
+    const winSnap = { pal, isWin, maximized };
+    WIN_STATE.set(this.winSid, winSnap);
 
-      return h_flex()
-        .flex_none()
-        .min_w(120)
-        .max_w(next ? 346 : 340)
-        .items_center()
-        .child(pill)
-        .when(Boolean(next), (el) =>
-          el.child(div().w(1).h(14).mx(3).flex_none().bg(showDivider ? dividerColor : "#00000000")),
-        );
-    };
+    const itemSpecs = new Array(shown.length);
+    let shellStructSig = `${pal.id}|${lightsPadding}|${buttons ? 1 : 0}|${isDragging ? 1 : 0}|${sidebarHidden ? 1 : 0}|${sbTip}|${overflow ? 1 : 0}|${pillW}|${dividerSlotW}|${shown.length}|${pooledTabs}`;
+    for (let i = 0; i < shown.length; i++) {
+      const snap = tabSnaps[i];
+      const itemW = pillW + (snap.hasNext ? dividerSlotW : 0);
+      if (i < this.tabSlots.length) {
+        const sid = this.tabSids[i];
+        const entry = TAB_STATE.get(sid);
+        if (entry.snap?.c?.id !== shown[i].id) entry.hovered = false;
+        entry.snap = snap;
+        itemSpecs[i] = { itemW, slot: this.tabSlots[i], sig: tabSigs[i], snap, entry };
+      } else {
+        shellStructSig += `|${tabSigs[i]}`;
+        itemSpecs[i] = { itemW, slot: null, sig: tabSigs[i], snap, entry: null };
+      }
+    }
 
-    const root = layout();
-    const sidebar = find(root, "sidebar");
-    const w = window();
-    const zoom = settings()?.zoom || 1;
-    const lightsPadding =
-      w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-        ? Math.max(8, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-        : 8;
+    const firstRender = this.shellGate.sig === null;
+    if (this.shellGate.sig !== shellStructSig) {
+      const shellSnap = {
+        pal,
+        owner: this,
+        lightsPadding,
+        buttons,
+        isDragging,
+        sidebarHidden,
+        sidebar,
+        sbTip,
+        overflow,
+        activeIdx,
+        itemSpecs,
+        winGate: this.winGate,
+      };
+      SHELL_STATE.set(this.sid, shellSnap);
+      this.shellGate.update(shellStructSig);
+    }
 
-    const vsep = () => div().w(1).h(14).mx(4).flex_none().bg(withAlpha(t.border, "b2"));
+    if (buttons) {
+      this.winGate.update(winSig, !firstRender && !this.winMounted);
+    }
+    this.winMounted = buttons;
+    const prevMounted = this.mountedTabCount;
+    for (let i = 0; i < pooledTabs; i++) {
+      this.tabSlots[i].update(tabSigs[i], !firstRender && i >= prevMounted);
+    }
+    this.mountedTabCount = pooledTabs;
 
-    return h_flex()
-      .size_full()
-      .min_w(0)
-      .pl(lightsPadding)
-      .pr(10)
-      .gap(6)
-      .items_center()
-      .on_window_mouse_up("left", (_e, cx) => {
-        if (this.pressedId === null) return;
-        const token = this.pressToken;
-        cx.spawn(async (cx) => {
-          await cx.sleep(1);
-          if (this.pressToken === token) this.pressedId = null;
-        });
-      })
-      .on_scroll_wheel((e) => this.wheel(e))
-      .child(
-        h_flex()
-          .flex_1()
-          .min_w(0)
-          .h_full()
-          .items_center()
-          .gap(4)
-          .child(
-            h_flex()
-              .id("tab-strip")
-              .flex_initial()
-              .min_w(0)
-              .h_full()
-              .items_center()
-              .gap(0)
-              .overflow_x_scroll()
-              .track_scroll(this.scroll)
-              .on_size_change((_size, cx) => {
-                if (activeIdx >= 0) {
-                  this.scroll.scroll_to_item(activeIdx);
-                  cx.notify();
-                }
-              })
-              .children(shown.map(item)),
-          )
-          .child(
-            iconBtn("tab-new", svg("mods/workspace-chrome/plus.svg").size(13.5), "New tab (Ctrl+Shift+T)", () =>
-              openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
-            ),
-          ),
-      )
-      .when(w?.buttons, (el) =>
-        el
-          .child(vsep())
-          .child(iconBtn("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(15) : "−", "Minimize", () => run("window.minimize")))
-          .child(
-            iconBtn(
-              "maximize",
-              w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(15) : "□",
-              w.maximized ? "Restore" : "Maximize",
-              () => run("window.maximize"),
-            ),
-          )
-          .child(
-            iconBtn(
-              "close-window",
-              w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(15) : svg("mods/pane/close.svg").size(12.5),
-              "Close",
-              () => run("window.close"),
-              true,
-            ),
-          ),
-      );
+    saveQuick();
+    return this.shellGate.ent;
   }
 }

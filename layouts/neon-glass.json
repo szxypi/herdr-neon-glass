@@ -10,13 +10,87 @@
   "theme": "neon-glass",
   "window_blur": false,
   "terminal_opacity": 0,
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space between split panes.",
+      "default": "10",
+      "choices": [
+        {
+          "value": "6",
+          "label": "6"
+        },
+        {
+          "value": "10",
+          "label": "10"
+        },
+        {
+          "value": "14",
+          "label": "14"
+        }
+      ],
+      "set": {
+        "6": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 6
+              }
+            }
+          }
+        },
+        "14": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 14
+              }
+            }
+          }
+        }
+      }
+    },
+    "sidebar_button": {
+      "kind": "choice",
+      "label": "Sidebar button",
+      "description": "What clicking the sidebar button does.",
+      "default": "rail",
+      "choices": [
+        {
+          "value": "rail",
+          "label": "Fold to rail"
+        },
+        {
+          "value": "hide",
+          "label": "Hide"
+        }
+      ]
+    },
+    "helpers": {
+      "kind": "choice",
+      "label": "Helpers",
+      "description": "How an agent's helpers start in the sidebar. Your own folds are kept.",
+      "default": "show",
+      "choices": [
+        {
+          "value": "show",
+          "label": "Show"
+        },
+        {
+          "value": "folded",
+          "label": "Folded"
+        }
+      ]
+    }
+  },
   "background": {
     "image": "mods/neonglass-studio/backgrounds/neon-liquid-glass.jpg",
     "fit": "cover"
   },
   "colors": {
     "background": "#151929",
-    "selection": "#2f385c",
+    "selection": "#2858b0",
     "ansi0": "#1b2036",
     "ansi8": "#b2bedb",
     "canvas": "#0708128a",
@@ -49,19 +123,12 @@
       },
       "min": 44,
       "max": 480,
-      "background": {
-        "gradient": [
-          "#141930d8",
-          "#0c0f1fd0"
-        ],
-        "angle": 162
-      },
+      "background": "#101428d8",
       "radius": 12,
       "border": {
         "width": 1,
         "color": "#a8e6ff42"
       },
-      "shadow": "md",
       "resizable": false,
       "children": [
         {
@@ -119,7 +186,6 @@
             "width": 1,
             "color": "#a8e6ff42"
           },
-          "shadow": "sm",
           "window_drag": true,
           "content": {
             "mod": "neonglass-tabs"
@@ -162,8 +228,11 @@
               "type": "column",
               "hidden": true,
               "background": "#0c0f1fea",
+              "border": {
+                "width": 1,
+                "color": "#a8e6ff42"
+              },
               "radius": 10,
-              "shadow": "md",
               "size": {
                 "px": 376
               },
@@ -179,14 +248,20 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "files"
+                        "mod": "files",
+                        "props": {
+                          "bare": true
+                        }
                       }
                     },
                     {
                       "id": "changes",
                       "type": "block",
                       "content": {
-                        "mod": "changes"
+                        "mod": "changes",
+                        "props": {
+                          "bare": true
+                        }
                       }
                     }
                   ]
@@ -201,19 +276,12 @@
           "size": {
             "px": 40
           },
-          "background": {
-            "gradient": [
-              "#141930d8",
-              "#0c0f1fd0"
-            ],
-            "angle": 175
-          },
+          "background": "#12172cd8",
           "radius": 12,
           "border": {
             "width": 1,
             "color": "#a8e6ff42"
           },
-          "shadow": "sm",
           "content": {
             "mod": "neonglass-status"
           }
