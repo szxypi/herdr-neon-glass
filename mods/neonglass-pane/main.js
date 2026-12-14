@@ -14,6 +14,11 @@ function withAlphaRaw(c, hex) {
   return c.slice(0, 7) + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
 }
 
+function tabSurfaceOf(t) {
+  const s = t?.surface;
+  return typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+}
+
 function getBus() {
   let b = globalThis[BUS_SYM];
   if (!b) {
@@ -160,6 +165,7 @@ function getPalette(bus) {
         t.working === pt.working &&
         t.blocked === pt.blocked &&
         t.chrome === pt.chrome &&
+        t.surface === pt.surface &&
         t.foreground === pt.foreground &&
         t.hover === pt.hover
       ) {
@@ -265,7 +271,7 @@ function buildPaneHeader(snap) {
   const { pal, pane, name, iconPath, iconTint, focused, zoomed, tabPaneCount, splitTab, cwdText, branch, addr, st, bottom } = snap;
   const t = pal.t;
   const pic = progIcon(iconPath, iconTint, 14, focused ? t.foreground : t.dim);
-  const headBg = focused ? pal.raised48 : pal.raised30;
+  const headBg = bottom ? (focused ? pal.raised48 : pal.raised30) : tabSurfaceOf(t);
   const headBorder = focused && splitTab ? pal.accent55 : pal.border66;
 
   return h_flex()

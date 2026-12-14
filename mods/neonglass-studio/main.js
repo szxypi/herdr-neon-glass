@@ -454,13 +454,70 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
     delete sidebar.shadow;
   }
 
+  const workShell = findNode(doc, "work-shell");
   const tabs = findNode(doc, "tabs");
-  if (tabs) {
-    // Flat frosted surface matching the upper sidebar tone without a steep 42px vertical gradient.
-    tabs.background = `${mixHex(topHex, botHex, 0.25)}${cardTop}`;
-    tabs.radius = surfaceRadius;
-    tabs.border = { width: 1, color: rimBorder };
-    delete tabs.shadow;
+  const workBody = findNode(doc, "work-body");
+  const panel = findNode(doc, "panel");
+  const main = findNode(doc, "main");
+
+  if (workShell) {
+    workShell.background = `${p.paneHex}${s.alpha}`;
+    workShell.radius = surfaceRadius;
+    workShell.border = { width: 1, color: rimBorder };
+    delete workShell.shadow;
+
+    if (tabs) {
+      delete tabs.background;
+      delete tabs.radius;
+      delete tabs.border;
+      delete tabs.shadow;
+    }
+
+    if (workBody) {
+      workBody.gap = 0;
+      workBody.divider = { width: 1, color: rimBorder, hover: "accent" };
+    }
+
+    if (panel) {
+      delete panel.background;
+      delete panel.radius;
+      delete panel.border;
+      delete panel.shadow;
+    }
+
+    if (main?.content?.pane) {
+      delete main.radius;
+      delete main.border;
+      delete main.shadow;
+      delete main.content.pane.background;
+      main.content.pane.gap = 1;
+      delete main.content.pane.radius;
+      delete main.content.pane.border;
+      delete main.content.pane.focus;
+      main.content.pane.focus_lone = false;
+    }
+  } else {
+    if (tabs) {
+      // Flat frosted surface matching the upper sidebar tone without a steep 42px vertical gradient.
+      tabs.background = `${mixHex(topHex, botHex, 0.25)}${cardTop}`;
+      tabs.radius = surfaceRadius;
+      tabs.border = { width: 1, color: rimBorder };
+      delete tabs.shadow;
+    }
+
+    if (panel) {
+      panel.background = `${botHex}${isCustom ? "ea" : "cc"}`;
+      panel.radius = panelRadius;
+      panel.border = { width: 1, color: rimBorder };
+      delete panel.shadow;
+    }
+
+    if (main?.content?.pane) {
+      main.content.pane.background = `${p.paneHex}${s.alpha}`;
+      main.content.pane.radius = surfaceRadius;
+      delete main.content.pane.border;
+      delete main.content.pane.focus;
+    }
   }
 
   const status = findNode(doc, "status");
@@ -471,20 +528,15 @@ function patchLayoutDoc(doc, effectiveState, overrideBgImage) {
     delete status.shadow;
   }
 
-  const panel = findNode(doc, "panel");
-  if (panel) {
-    panel.background = `${botHex}${isCustom ? "ea" : "cc"}`;
-    panel.radius = panelRadius;
-    panel.border = { width: 1, color: rimBorder };
-    delete panel.shadow;
-  }
-
-  const main = findNode(doc, "main");
-  if (main?.content?.pane) {
-    main.content.pane.background = `${p.paneHex}${s.alpha}`;
-    main.content.pane.radius = surfaceRadius;
-    delete main.content.pane.border;
-    delete main.content.pane.focus;
+  const gapSet = doc.options?.pane_gaps?.set;
+  if (gapSet && typeof gapSet === "object") {
+    for (const k of Object.keys(gapSet)) {
+      const pNode = gapSet[k]?.main?.content?.pane;
+      if (pNode && typeof pNode === "object" && "radius" in pNode) {
+        pNode.radius = surfaceRadius;
+        if (workShell) pNode.background = `${p.paneHex}${s.alpha}`;
+      }
+    }
   }
 }
 

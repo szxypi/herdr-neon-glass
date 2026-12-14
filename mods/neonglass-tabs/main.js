@@ -30,6 +30,11 @@ function withAlphaRaw(c, hex) {
   return c.slice(0, 7) + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
 }
 
+function tabSurfaceOf(t) {
+  const s = t?.surface;
+  return typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+}
+
 function getBus() {
   let b = globalThis[BUS_SYM];
   if (!b) {
@@ -125,6 +130,7 @@ function walkLayout(node, out) {
   if (!node) return;
   const id = node.id;
   if (id === "sidebar") out.sidebar = node;
+  else if (id === "work-shell") out.workShell = node;
   else if (id === "panel") out.panel = node;
   else if (id === "panel-body") out.panelBody = node;
   if (!out.paneFrame && !node.hidden && node.content?.tab && node.content.pane) {
@@ -139,7 +145,7 @@ function walkLayout(node, out) {
 function getLayoutNodes(bus) {
   return bus.wave("layoutNodes", () => {
     const root = bus.wave("layout", layout);
-    const out = { root, sidebar: null, panel: null, panelBody: null, paneFrame: null };
+    const out = { root, sidebar: null, workShell: null, panel: null, panelBody: null, paneFrame: null };
     walkLayout(root, out);
     return out;
   });
@@ -182,6 +188,7 @@ function getPalette(bus) {
         t.working === pt.working &&
         t.blocked === pt.blocked &&
         t.chrome === pt.chrome &&
+        t.surface === pt.surface &&
         t.foreground === pt.foreground &&
         t.hover === pt.hover
       ) {
@@ -277,34 +284,34 @@ function label(bus, tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
-const TAB_MAX_W = 300;
+const TAB_H = 34;
+const INACTIVE_PILL_H = 28;
+const INACTIVE_PILL_MB = 3;
+const TAB_MAX_W = 280;
 const TAB_MIN_W = 28;
-const PLUS_BTN_W = 26;
-const AREA_GAP = 4;
+const PLUS_BTN_W = 28;
+const AREA_GAP = 2;
 
 function computeTabLayout(count, stripRoom) {
   if (count <= 0 || stripRoom <= 0) {
-    return { pillW: TAB_MAX_W, dividerW: 2, dividerMargin: 3, overflow: false };
+    return { pillW: TAB_MAX_W, footR: 10, dividerW: 2, overflow: false };
   }
-  const widthFor = (barW, margin) => {
-    const slotW = barW + margin * 2;
-    return Math.floor((stripRoom - (count - 1) * slotW) / count);
-  };
+  let footR = 10;
   let dividerW = 2;
-  let dividerMargin = 3;
-  let rawW = widthFor(2, 3);
-  if (rawW < 88) {
-    dividerMargin = 1;
-    rawW = widthFor(2, 1);
-  }
-  if (rawW < 44) {
+  let rawW = Math.floor((stripRoom - (count + 1) * 10) / count);
+  if (rawW < 68) {
+    footR = 6;
     dividerW = 1;
-    dividerMargin = 0;
-    rawW = widthFor(1, 0);
+    rawW = Math.floor((stripRoom - (count + 1) * 6) / count);
+  }
+  if (rawW < 40) {
+    footR = 0;
+    dividerW = 1;
+    rawW = Math.floor((stripRoom - (count - 1) * 3) / count);
   }
   const overflow = rawW < TAB_MIN_W;
   const pillW = Math.min(TAB_MAX_W, Math.max(TAB_MIN_W, rawW));
-  return { pillW, dividerW, dividerMargin, overflow };
+  return { pillW, footR, dividerW, overflow };
 }
 
 const DEFAULT_SIDEBAR_WIDTH = 280;
@@ -370,16 +377,17 @@ function getFormattedKeyMulti(bus, layoutSection, mac, actions, fallback) {
 
 const stop = (_e, cx) => cx.stop_propagation();
 
-function iconBtn(pal, id, glyph, tip, action, { danger = false, active = false } = {}) {
+function iconBtn(pal, id, glyph, tip, action, { danger = false, active = false, round = false, size = 26 } = {}) {
   const t = pal.t;
   return div()
     .id(id)
-    .size(26)
+    .size(size)
     .flex_none()
     .flex()
     .items_center()
     .justify_center()
-    .rounded(6)
+    .when(round, (el) => el.rounded_full())
+    .when(!round, (el) => el.rounded(6))
     .when(active, (el) => el.bg(t.selected).border_1().border_color(t.input).text_color(t.foreground))
     .when(!active, (el) => el.text_color(t.muted))
     .cursor_pointer()
@@ -394,7 +402,7 @@ function iconBtn(pal, id, glyph, tip, action, { danger = false, active = false }
     .child(glyph);
 }
 
-function buildTabItem(snap, hovered, onHover) {
+function buildTabItem(snap, hovered, nextHovered, onHover) {
   const {
     pal,
     c,
@@ -406,8 +414,8 @@ function buildTabItem(snap, hovered, onHover) {
     hasNext,
     nextActive,
     pillW,
+    footR,
     dividerW,
-    dividerMargin,
     iconOnly,
     compact,
     showBranch,
@@ -419,7 +427,9 @@ function buildTabItem(snap, hovered, onHover) {
     owner,
   } = snap;
   const t = pal.t;
-  const showDivider = hasNext && !c.active && !nextActive && !hovered;
+  const activeBg = tabSurfaceOf(t);
+  const topR = footR >= 10 ? 10 : footR > 0 ? 8 : 6;
+  const showDivider = hasNext ? !c.active && !nextActive && !hovered && !nextHovered : footR > 0 && !c.active && !hovered;
   const statusColor = c.status === "working" || c.status === "blocked" || c.status === "done" ? t[c.status] : null;
   const showClose = allowHoverClose ? c.active || hovered : pillW >= 42 ? c.active : c.active && hovered;
   const hasStatus = Boolean(statusColor);
@@ -431,8 +441,8 @@ function buildTabItem(snap, hovered, onHover) {
   const showFallback = !program?.icon && iconOnly && !(showClose && pillW < 42);
   const basePl = iconOnly ? 0 : pillW < 76 ? 5 : compact ? 6 : pillW < 176 ? 8 : 10;
   const basePr = iconOnly ? 0 : showClose ? (pillW < 76 ? 3 : compact ? 4 : pillW < 176 ? 5 : 6) : basePl;
-  const pl = c.active || iconOnly ? basePl : basePl + 1;
-  const pr = c.active || iconOnly ? basePr : basePr + 1;
+  const pl = basePl;
+  const pr = basePr;
   const gap = iconOnly ? 2 : pillW < 76 ? 3 : compact ? 4 : pillW < 176 ? 5 : 6;
   const displayText = c.zoomed ? `${title.text} · Z` : title.text;
   const hasBranchText = showBranch && Boolean(title.branch);
@@ -443,18 +453,23 @@ function buildTabItem(snap, hovered, onHover) {
     .flex_1()
     .min_w(0)
     .overflow_hidden()
-    .h(28)
     .pl(pl)
     .pr(pr)
     .gap(gap)
-    .rounded(8)
     .items_center()
     .when(iconOnly || !showText, (el) => el.justify_center())
     .text_size(13)
     .cursor_pointer()
     .tooltip(c.zoomed ? `${name} · Z` : name)
-    .when(c.active, (el) => el.bg(t.selected).border_1().border_color(t.input).font_medium().text_color(t.foreground))
-    .when(!c.active, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .when(c.active, (el) => el.h(TAB_H).rounded_t(topR).bg(activeBg).font_medium().text_color(t.foreground))
+    .when(!c.active, (el) =>
+      el
+        .h(INACTIVE_PILL_H)
+        .mb(INACTIVE_PILL_MB)
+        .rounded(8)
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)),
+    )
     .on_hover(onHover)
     .on_mouse_down("left", (e, cx) => {
       cx.stop_propagation();
@@ -533,7 +548,7 @@ function buildTabItem(snap, hovered, onHover) {
           .flex()
           .items_center()
           .justify_center()
-          .rounded(5)
+          .rounded_full()
           .text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_mouse_down("left", stop)
@@ -547,16 +562,46 @@ function buildTabItem(snap, hovered, onHover) {
     )
     .when(showCornerStatus, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(statusColor)));
 
+  if (footR > 0) {
+    const divH = dividerW > 1 ? 16 : 14;
+    return h_flex()
+      .relative()
+      .w_full()
+      .h(TAB_H)
+      .px(footR)
+      .items_end()
+      .child(pill)
+      .when(c.active, (el) =>
+        el
+          .child(svg("mods/neonglass-tabs/tab-foot-left.svg").size(footR).absolute().bottom(0).left(0).text_color(activeBg))
+          .child(svg("mods/neonglass-tabs/tab-foot-right.svg").size(footR).absolute().bottom(0).right(0).text_color(activeBg)),
+      )
+      .when(showDivider, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .right(Math.floor((footR - dividerW) / 2))
+            .bottom(Math.floor((TAB_H - divH) / 2))
+            .w(dividerW)
+            .h(divH)
+            .rounded(1)
+            .bg(pal.fg5c),
+        ),
+      );
+  }
+
   return h_flex()
     .w_full()
-    .items_center()
+    .h(TAB_H)
+    .items_end()
     .child(pill)
     .when(hasNext, (el) =>
       el.child(
         div()
-          .w(dividerW)
-          .h(dividerW > 1 ? 16 : 14)
-          .mx(dividerMargin)
+          .w(1)
+          .h(14)
+          .mx(1)
+          .mb(Math.floor((TAB_H - 14) / 2))
           .rounded(1)
           .flex_none()
           .bg(showDivider ? pal.fg5c : "#00000000"),
@@ -571,10 +616,15 @@ class TabSlotView extends View {
   render() {
     const entry = TAB_STATE.get(this.sid);
     if (!entry?.snap) return div();
-    return buildTabItem(entry.snap, entry.hovered, (on, cx) => {
+    const nextSid = entry.snap.nextSid;
+    const nextHovered = Boolean(nextSid && TAB_STATE.get(nextSid)?.hovered);
+    return buildTabItem(entry.snap, entry.hovered, nextHovered, (on, cx) => {
       if (entry.hovered !== on) {
         entry.hovered = on;
         cx.notify();
+        if (entry.snap.prevSlot) {
+          entry.snap.owner.rec.schedule(entry.snap.prevSlot.ent);
+        }
       }
     });
   }
@@ -624,6 +674,7 @@ function buildShell(snap) {
     pal,
     owner,
     lightsPadding,
+    shellTopRadius,
     buttons,
     isDragging,
     sidebarHidden,
@@ -637,9 +688,11 @@ function buildShell(snap) {
   const items = new Array(itemSpecs.length);
   for (let i = 0; i < itemSpecs.length; i++) {
     const sp = itemSpecs[i];
-    const childEl = sp.slot ? sp.slot.ent : buildTabItem(sp.snap, false, () => {});
+    const childEl = sp.slot ? sp.slot.ent : buildTabItem(sp.snap, false, false, () => {});
     items[i] = div()
       .w(sp.itemW)
+      .h(TAB_H)
+      .when(sp.overlap > 0, (el) => el.ml(-sp.overlap))
       .when(overflow, (el) => el.flex_none())
       .when(!overflow, (el) => el.flex_shrink_1().min_w(0))
       .child(childEl);
@@ -651,6 +704,7 @@ function buildShell(snap) {
     .pr(10)
     .gap(6)
     .items_center()
+    .when(shellTopRadius > 0, (el) => el.rounded_t(shellTopRadius).bg(pal.chrome60))
     .when(isDragging, (el) =>
       el.on_window_mouse_up("left", (_e, cx) => {
         if (owner.pressedId === null) return;
@@ -676,7 +730,7 @@ function buildShell(snap) {
         .flex_1()
         .min_w(0)
         .h_full()
-        .items_center()
+        .items_end()
         .gap(AREA_GAP)
         .on_size_change((size, cx) => {
           const nextW = Math.floor(size.width);
@@ -691,7 +745,7 @@ function buildShell(snap) {
             .flex_initial()
             .min_w(0)
             .h_full()
-            .items_center()
+            .items_end()
             .gap(0)
             .when(overflow, (el) =>
               el
@@ -708,9 +762,21 @@ function buildShell(snap) {
             .children(items),
         )
         .child(
-          iconBtn(pal, "tab-new", svg("mods/workspace-chrome/plus.svg").size(13.5), "New tab (Ctrl+Shift+T)", () =>
-            openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
-          ),
+          h_flex()
+            .h(TAB_H)
+            .self_end()
+            .flex_none()
+            .items_center()
+            .child(
+              iconBtn(
+                pal,
+                "tab-new",
+                svg("mods/workspace-chrome/plus.svg").size(13.5),
+                "New tab (Ctrl+Shift+T)",
+                () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
+                { round: true, size: PLUS_BTN_W },
+              ),
+            ),
         ),
     )
     .when(buttons, (el) => el.child(div().flex_none().child(winGate.ent)));
@@ -936,6 +1002,11 @@ export default class NeonGlassTabs extends View {
     const nodes = getLayoutNodes(bus);
     const root = nodes.root;
     const sidebar = nodes.sidebar;
+    const workShell = nodes.workShell;
+    const shellTopRadius =
+      workShell && typeof workShell.radius === "number"
+        ? Math.max(0, workShell.radius - (workShell.border?.width ?? 0))
+        : 0;
     this.syncSidebar(bus, sidebar);
 
     const w = bus.wave("window", window);
@@ -958,37 +1029,38 @@ export default class NeonGlassTabs extends View {
     const sbTip = this._sbTip;
 
     const zoom = bus.wave("settings", settings)?.zoom || 1;
+    const sidebarHidden = Boolean(sidebar?.hidden);
     const lightsPadding =
       mac && w?.titlebar === "none" && !isFullscreen && root?.traffic_lights
-        ? Math.max(8, (root.traffic_lights[0] + 64) / zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-        : 8;
+        ? Math.max(14, (root.traffic_lights[0] + 64) / zoom - (sidebarHidden ? 0 : sidebar?.size?.px ?? 0))
+        : 10;
 
     const areaW = this.areaWidth > 0 ? Math.floor(this.areaWidth / zoom) : 0;
     const leads = getPaneMaps(bus).leads;
     const spaceId = space?.id ?? "";
     const isDragging = this.pressedId !== null;
-    const sidebarHidden = Boolean(sidebar?.hidden);
     const pooledTabs = Math.min(shown.length, this.tabSlots.length);
 
     if (this._qLen >= 0 && this.shellGate.sig !== null) {
       const prev = this._qPrev;
-      const expectLen = 12 + shown.length * 11;
+      const expectLen = 13 + shown.length * 11;
       if (
         this._qLen === expectLen &&
         prev[0] === pal.id &&
         prev[1] === lightsPadding &&
-        prev[2] === areaW &&
-        prev[3] === buttons &&
-        prev[4] === isWin &&
-        prev[5] === maximized &&
-        prev[6] === isDragging &&
-        prev[7] === sidebarHidden &&
-        prev[8] === sbTip &&
-        prev[9] === spaceId &&
-        prev[10] === shown.length &&
-        prev[11] === pooledTabs
+        prev[2] === shellTopRadius &&
+        prev[3] === areaW &&
+        prev[4] === buttons &&
+        prev[5] === isWin &&
+        prev[6] === maximized &&
+        prev[7] === isDragging &&
+        prev[8] === sidebarHidden &&
+        prev[9] === sbTip &&
+        prev[10] === spaceId &&
+        prev[11] === shown.length &&
+        prev[12] === pooledTabs
       ) {
-        let k = 12;
+        let k = 13;
         let same = true;
         for (let i = 0; i < shown.length; i++) {
           const c = shown[i];
@@ -1024,6 +1096,7 @@ export default class NeonGlassTabs extends View {
       let k = 0;
       prev[k++] = pal.id;
       prev[k++] = lightsPadding;
+      prev[k++] = shellTopRadius;
       prev[k++] = areaW;
       prev[k++] = buttons;
       prev[k++] = isWin;
@@ -1056,8 +1129,7 @@ export default class NeonGlassTabs extends View {
     const activeIdx = shown.findIndex((tab) => tab.active);
     const activeId = shown[activeIdx]?.id ?? null;
     const stripRoom = areaW > 0 ? Math.max(0, areaW - PLUS_BTN_W - AREA_GAP) : 0;
-    const { pillW, dividerW, dividerMargin, overflow } = computeTabLayout(shown.length, stripRoom);
-    const dividerSlotW = dividerW + dividerMargin * 2;
+    const { pillW, footR, dividerW, overflow } = computeTabLayout(shown.length, stripRoom);
     const iconOnly = pillW < 48;
     const compact = pillW < 124;
     const showBranch = pillW >= 176;
@@ -1090,7 +1162,9 @@ export default class NeonGlassTabs extends View {
       const next = shown[i + 1];
       const hasNext = Boolean(next);
       const nextActive = Boolean(next?.active);
-      tabSigs[i] = `${c.id}|${c.active ? 1 : 0}|${c.zoomed ? 1 : 0}|${c.status ?? ""}|${name}|${program?.icon ?? ""}|${program?.tint ? 1 : 0}|${hasNext ? 1 : 0}|${nextActive ? 1 : 0}|${pillW}|${dividerW}|${dividerMargin}|${pal.id}`;
+      const prevSlot = i > 0 && i - 1 < this.tabSlots.length ? this.tabSlots[i - 1] : null;
+      const nextSid = i + 1 < shown.length && i + 1 < this.tabSlots.length ? this.tabSids[i + 1] : null;
+      tabSigs[i] = `${c.id}|${c.active ? 1 : 0}|${c.zoomed ? 1 : 0}|${c.status ?? ""}|${name}|${program?.icon ?? ""}|${program?.tint ? 1 : 0}|${hasNext ? 1 : 0}|${nextActive ? 1 : 0}|${pillW}|${footR}|${dividerW}|${pal.id}`;
       tabSnaps[i] = {
         pal,
         c,
@@ -1102,8 +1176,10 @@ export default class NeonGlassTabs extends View {
         hasNext,
         nextActive,
         pillW,
+        footR,
         dividerW,
-        dividerMargin,
+        prevSlot,
+        nextSid,
         iconOnly,
         compact,
         showBranch,
@@ -1122,19 +1198,20 @@ export default class NeonGlassTabs extends View {
     WIN_STATE.set(this.winSid, winSnap);
 
     const itemSpecs = new Array(shown.length);
-    let shellStructSig = `${pal.id}|${lightsPadding}|${buttons ? 1 : 0}|${isDragging ? 1 : 0}|${sidebarHidden ? 1 : 0}|${sbTip}|${overflow ? 1 : 0}|${pillW}|${dividerSlotW}|${shown.length}|${pooledTabs}`;
+    let shellStructSig = `${pal.id}|${lightsPadding}|${shellTopRadius}|${buttons ? 1 : 0}|${isDragging ? 1 : 0}|${sidebarHidden ? 1 : 0}|${sbTip}|${overflow ? 1 : 0}|${pillW}|${footR}|${dividerW}|${shown.length}|${pooledTabs}`;
     for (let i = 0; i < shown.length; i++) {
       const snap = tabSnaps[i];
-      const itemW = pillW + (snap.hasNext ? dividerSlotW : 0);
+      const itemW = footR > 0 ? pillW + footR * 2 : pillW + (snap.hasNext ? 3 : 0);
+      const overlap = i > 0 ? footR : 0;
       if (i < this.tabSlots.length) {
         const sid = this.tabSids[i];
         const entry = TAB_STATE.get(sid);
         if (entry.snap?.c?.id !== shown[i].id) entry.hovered = false;
         entry.snap = snap;
-        itemSpecs[i] = { itemW, slot: this.tabSlots[i], sig: tabSigs[i], snap, entry };
+        itemSpecs[i] = { itemW, overlap, slot: this.tabSlots[i], sig: tabSigs[i], snap, entry };
       } else {
         shellStructSig += `|${tabSigs[i]}`;
-        itemSpecs[i] = { itemW, slot: null, sig: tabSigs[i], snap, entry: null };
+        itemSpecs[i] = { itemW, overlap, slot: null, sig: tabSigs[i], snap, entry: null };
       }
     }
 
@@ -1144,6 +1221,7 @@ export default class NeonGlassTabs extends View {
         pal,
         owner: this,
         lightsPadding,
+        shellTopRadius,
         buttons,
         isDragging,
         sidebarHidden,

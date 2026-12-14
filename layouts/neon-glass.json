@@ -15,8 +15,12 @@
       "kind": "choice",
       "label": "Pane gaps",
       "description": "Space between split panes.",
-      "default": "10",
+      "default": "off",
       "choices": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
         {
           "value": "6",
           "label": "6"
@@ -35,7 +39,20 @@
           "main": {
             "content": {
               "pane": {
-                "gap": 6
+                "gap": 6,
+                "radius": 12,
+                "background": "#090b16e0"
+              }
+            }
+          }
+        },
+        "10": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 10,
+                "radius": 12,
+                "background": "#090b16e0"
               }
             }
           }
@@ -44,7 +61,9 @@
           "main": {
             "content": {
               "pane": {
-                "gap": 14
+                "gap": 14,
+                "radius": 12,
+                "background": "#090b16e0"
               }
             }
           }
@@ -175,94 +194,95 @@
       "resizable": false,
       "children": [
         {
-          "id": "tabs",
-          "type": "block",
-          "size": {
-            "px": 42
-          },
-          "background": "#12172cd8",
+          "id": "work-shell",
+          "type": "column",
+          "gap": 0,
+          "background": "#090b16e0",
           "radius": 12,
           "border": {
             "width": 1,
             "color": "#a8e6ff42"
           },
-          "window_drag": true,
-          "content": {
-            "mod": "neonglass-tabs"
-          }
-        },
-        {
-          "id": "work-body",
-          "type": "row",
-          "gap": 10,
-          "divider": {
-            "width": 1,
-            "color": "#00000000",
-            "hover": "accent"
-          },
+          "resizable": false,
           "children": [
             {
-              "id": "main",
+              "id": "tabs",
               "type": "block",
+              "size": {
+                "px": 42
+              },
+              "window_drag": true,
               "content": {
-                "tab": "active",
-                "pane": {
-                  "gap": 10,
-                  "radius": 12,
-                  "background": "#090b16e0",
-                  "lone": true,
-                  "veil": 0.22,
-                  "header": {
-                    "content": {
-                      "mod": "neonglass-pane"
-                    },
-                    "height": 34,
-                    "position": "top",
-                    "reveal": "always"
-                  }
-                }
+                "mod": "neonglass-tabs"
               }
             },
             {
-              "id": "panel",
-              "type": "column",
-              "hidden": true,
-              "background": "#0c0f1fea",
-              "border": {
+              "id": "work-body",
+              "type": "row",
+              "gap": 0,
+              "divider": {
                 "width": 1,
-                "color": "#a8e6ff42"
+                "color": "#a8e6ff42",
+                "hover": "accent"
               },
-              "radius": 10,
-              "size": {
-                "px": 376
-              },
-              "min": 280,
-              "max": 900,
               "children": [
                 {
-                  "id": "panel-body",
-                  "type": "stack",
-                  "active": "files",
+                  "id": "main",
+                  "type": "block",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 1,
+                      "lone": true,
+                      "focus_lone": false,
+                      "veil": 0.22,
+                      "header": {
+                        "content": {
+                          "mod": "neonglass-pane"
+                        },
+                        "height": 34,
+                        "position": "top",
+                        "reveal": "always"
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": "panel",
+                  "type": "column",
+                  "hidden": true,
+                  "size": {
+                    "px": 376
+                  },
+                  "min": 280,
+                  "max": 900,
                   "children": [
                     {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "files",
-                        "props": {
-                          "bare": true
+                      "id": "panel-body",
+                      "type": "stack",
+                      "active": "files",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "files",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
                         }
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "changes",
-                        "props": {
-                          "bare": true
-                        }
-                      }
+                      ]
                     }
                   ]
                 }
