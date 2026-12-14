@@ -14,9 +14,55 @@ function withAlphaRaw(c, hex) {
   return c.slice(0, 7) + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
 }
 
-function tabSurfaceOf(t) {
-  const s = t?.surface;
-  return typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+function parseHexColor(c) {
+  if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return null;
+  const r = parseInt(c.slice(1, 3), 16);
+  const g = parseInt(c.slice(3, 5), 16);
+  const b = parseInt(c.slice(5, 7), 16);
+  const a = c.length === 9 ? parseInt(c.slice(7, 9), 16) : 255;
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) || Number.isNaN(a)) return null;
+  return { rgb: c.slice(0, 7), a };
+}
+
+function hexByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+}
+
+function rgbAlpha(rgb, alpha255) {
+  return `${rgb}${hexByte(alpha255)}`;
+}
+
+let GLASS_PANE_PAL_ID = -1;
+let GLASS_PANE_COLORS = null;
+
+function glassTabColors(pal) {
+  if (GLASS_PANE_PAL_ID === pal.id && GLASS_PANE_COLORS) return GLASS_PANE_COLORS;
+  const t = pal.t;
+  const raised = parseHexColor(t.raised);
+  let out;
+  if (raised && raised.a < 255) {
+    const scale = Math.max(0.85, Math.min(1.15, raised.a / 40));
+    const aTray = Math.round(18 * scale) / 255;
+    const aTab = Math.round(28 * scale) / 255;
+    const aHead = aTray + aTab - aTray * aTab;
+    const aDimHead = Math.round(18 * scale) / 255;
+    out = {
+      head: rgbAlpha(raised.rgb, aHead * 255),
+      dimHead: rgbAlpha(raised.rgb, aDimHead * 255),
+      headBorder: t.border,
+    };
+  } else {
+    const s = t?.surface;
+    const solidSurface = typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+    out = {
+      head: solidSurface,
+      dimHead: pal.raised30,
+      headBorder: pal.border80,
+    };
+  }
+  GLASS_PANE_PAL_ID = pal.id;
+  GLASS_PANE_COLORS = out;
+  return out;
 }
 
 function getBus() {
@@ -254,7 +300,7 @@ function actionBtn(t, id, iconName, tip, command, args) {
     .flex()
     .items_center()
     .justify_center()
-    .rounded(5)
+    .rounded(6)
     .text_color(t.muted)
     .cursor_pointer()
     .tooltip(tip)
@@ -268,11 +314,12 @@ function actionBtn(t, id, iconName, tip, command, args) {
 }
 
 function buildPaneHeader(snap) {
-  const { pal, pane, name, iconPath, iconTint, focused, zoomed, tabPaneCount, splitTab, cwdText, branch, addr, st, bottom } = snap;
+  const { pal, glass, pane, name, iconPath, iconTint, focused, zoomed, tabPaneCount, splitTab, cwdText, branch, addr, st, bottom, accentLine } = snap;
   const t = pal.t;
+  const dimmed = splitTab && !focused;
   const pic = progIcon(iconPath, iconTint, 14, focused ? t.foreground : t.dim);
-  const headBg = bottom ? (focused ? pal.raised48 : pal.raised30) : tabSurfaceOf(t);
-  const headBorder = focused && splitTab ? pal.accent55 : pal.border66;
+  const headBg = bottom ? (focused ? pal.raised48 : pal.raised30) : dimmed ? glass.dimHead : glass.head;
+  const headBorder = splitTab ? (focused ? accentLine : pal.border80) : glass.headBorder;
 
   return h_flex()
     .id(`pane-head-${pane}`)
@@ -327,10 +374,10 @@ function buildPaneHeader(snap) {
           .truncate()
           .px(7)
           .py(1)
-          .rounded(5)
-          .bg(pal.raised80)
+          .rounded(6)
+          .bg(dimmed ? pal.raised2a : pal.raised55)
           .border_1()
-          .border_color(pal.border94)
+          .border_color(dimmed ? pal.border66 : pal.borderc4)
           .text_size(11.5)
           .text_color(t.muted)
           .child(cwdText),
@@ -346,10 +393,10 @@ function buildPaneHeader(snap) {
           .items_center()
           .px(6)
           .py(1)
-          .rounded(5)
-          .bg(pal.raised5c)
+          .rounded(6)
+          .bg(dimmed ? pal.raised2a : pal.raised35)
           .border_1()
-          .border_color(pal.border72)
+          .border_color(dimmed ? pal.border66 : pal.border9c)
           .text_size(11.5)
           .text_color(t.muted)
           .tooltip(branch)
@@ -525,9 +572,12 @@ export default class NeonGlassPane extends View {
     const iconPath = p.program?.icon ?? null;
     const iconTint = Boolean(p.program?.tint);
     const st = p.status ?? "";
+    const accentLine = bus.withAlpha(pal.t.accent, "99");
+    const glass = glassTabColors(pal);
 
     const snap = {
       pal,
+      glass,
       pane: p.pane,
       name,
       iconPath,
@@ -541,6 +591,7 @@ export default class NeonGlassPane extends View {
       addr,
       st,
       bottom,
+      accentLine,
     };
     STATE.set(this.sid, snap);
     const out = this.gate ? this.gate.render(sig) : buildPaneHeader(snap);

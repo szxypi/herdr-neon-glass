@@ -30,9 +30,55 @@ function withAlphaRaw(c, hex) {
   return c.slice(0, 7) + Math.max(0, Math.min(255, Math.round(a1 * a2 * 255))).toString(16).padStart(2, "0");
 }
 
-function tabSurfaceOf(t) {
-  const s = t?.surface;
-  return typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+function parseHexColor(c) {
+  if (typeof c !== "string" || !c.startsWith("#") || (c.length !== 7 && c.length !== 9)) return null;
+  const r = parseInt(c.slice(1, 3), 16);
+  const g = parseInt(c.slice(3, 5), 16);
+  const b = parseInt(c.slice(5, 7), 16);
+  const a = c.length === 9 ? parseInt(c.slice(7, 9), 16) : 255;
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) || Number.isNaN(a)) return null;
+  return { rgb: c.slice(0, 7), a };
+}
+
+function hexByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+}
+
+function rgbAlpha(rgb, alpha255) {
+  return `${rgb}${hexByte(alpha255)}`;
+}
+
+let GLASS_TAB_PAL_ID = -1;
+let GLASS_TAB_COLORS = null;
+
+function glassTabColors(bus, pal) {
+  if (GLASS_TAB_PAL_ID === pal.id && GLASS_TAB_COLORS) return GLASS_TAB_COLORS;
+  const t = pal.t;
+  const raised = parseHexColor(t.raised);
+  let out;
+  if (raised && raised.a < 255) {
+    const scale = Math.max(0.85, Math.min(1.15, raised.a / 40));
+    const aTray = Math.round(18 * scale) / 255;
+    const aTab = Math.round(28 * scale) / 255;
+    out = {
+      tray: rgbAlpha(raised.rgb, aTray * 255),
+      tab: rgbAlpha(raised.rgb, aTab * 255),
+      tabHighlight: bus.withAlpha(t.input, "b0"),
+      divider: bus.withAlpha(t.foreground, "30"),
+    };
+  } else {
+    const s = t?.surface;
+    const solidSurface = typeof s === "string" && s.startsWith("#") && s.length >= 7 ? s.slice(0, 7) : t.selected;
+    out = {
+      tray: pal.chrome60,
+      tab: solidSurface,
+      tabHighlight: null,
+      divider: pal.fg5c,
+    };
+  }
+  GLASS_TAB_PAL_ID = pal.id;
+  GLASS_TAB_COLORS = out;
+  return out;
 }
 
 function getBus() {
@@ -294,11 +340,11 @@ const AREA_GAP = 2;
 
 function computeTabLayout(count, stripRoom) {
   if (count <= 0 || stripRoom <= 0) {
-    return { pillW: TAB_MAX_W, footR: 10, dividerW: 2, overflow: false };
+    return { pillW: TAB_MAX_W, footR: 8, dividerW: 2, overflow: false };
   }
-  let footR = 10;
+  let footR = 8;
   let dividerW = 2;
-  let rawW = Math.floor((stripRoom - (count + 1) * 10) / count);
+  let rawW = Math.floor((stripRoom - (count + 1) * 8) / count);
   if (rawW < 68) {
     footR = 6;
     dividerW = 1;
@@ -405,6 +451,7 @@ function iconBtn(pal, id, glyph, tip, action, { danger = false, active = false, 
 function buildTabItem(snap, hovered, nextHovered, onHover) {
   const {
     pal,
+    glass,
     c,
     i,
     spaceId,
@@ -427,8 +474,8 @@ function buildTabItem(snap, hovered, nextHovered, onHover) {
     owner,
   } = snap;
   const t = pal.t;
-  const activeBg = tabSurfaceOf(t);
-  const topR = footR >= 10 ? 10 : footR > 0 ? 8 : 6;
+  const activeBg = glass.tab;
+  const topR = footR >= 8 ? 10 : footR > 0 ? 8 : 6;
   const showDivider = hasNext ? !c.active && !nextActive && !hovered && !nextHovered : footR > 0 && !c.active && !hovered;
   const statusColor = c.status === "working" || c.status === "blocked" || c.status === "done" ? t[c.status] : null;
   const showClose = allowHoverClose ? c.active || hovered : pillW >= 42 ? c.active : c.active && hovered;
@@ -560,7 +607,10 @@ function buildTabItem(snap, hovered, nextHovered, onHover) {
           .child(svg("mods/pane/close.svg").size(closeIconSize)),
       ),
     )
-    .when(showCornerStatus, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(statusColor)));
+    .when(showCornerStatus, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(statusColor)))
+    .when(c.active && Boolean(glass.tabHighlight), (el) =>
+      el.child(div().absolute().top(0).left(topR).right(topR).h(1).bg(glass.tabHighlight)),
+    );
 
   if (footR > 0) {
     const divH = dividerW > 1 ? 16 : 14;
@@ -585,7 +635,7 @@ function buildTabItem(snap, hovered, nextHovered, onHover) {
             .w(dividerW)
             .h(divH)
             .rounded(1)
-            .bg(pal.fg5c),
+            .bg(glass.divider),
         ),
       );
   }
@@ -604,7 +654,7 @@ function buildTabItem(snap, hovered, nextHovered, onHover) {
           .mb(Math.floor((TAB_H - 14) / 2))
           .rounded(1)
           .flex_none()
-          .bg(showDivider ? pal.fg5c : "#00000000"),
+          .bg(showDivider ? glass.divider : "#00000000"),
       ),
     );
 }
@@ -672,6 +722,7 @@ class WinControlsSlot extends View {
 function buildShell(snap) {
   const {
     pal,
+    glass,
     owner,
     lightsPadding,
     shellTopRadius,
@@ -704,7 +755,7 @@ function buildShell(snap) {
     .pr(10)
     .gap(6)
     .items_center()
-    .when(shellTopRadius > 0, (el) => el.rounded_t(shellTopRadius).bg(pal.chrome60))
+    .when(shellTopRadius > 0, (el) => el.rounded_t(shellTopRadius).bg(glass.tray))
     .when(isDragging, (el) =>
       el.on_window_mouse_up("left", (_e, cx) => {
         if (owner.pressedId === null) return;
@@ -995,6 +1046,7 @@ export default class NeonGlassTabs extends View {
   render() {
     const bus = getBus().begin("neonglass-tabs", this.rec?.checkMode ? null : this.rec?.acx);
     const pal = getPalette(bus);
+    const glass = glassTabColors(bus, pal);
     const sp = bus.wave("spaces", spaces);
     const space = bus.wave("activeSpace", () => sp.find((p) => p.active) ?? null);
     const shown = space?.tabs ?? [];
@@ -1167,6 +1219,7 @@ export default class NeonGlassTabs extends View {
       tabSigs[i] = `${c.id}|${c.active ? 1 : 0}|${c.zoomed ? 1 : 0}|${c.status ?? ""}|${name}|${program?.icon ?? ""}|${program?.tint ? 1 : 0}|${hasNext ? 1 : 0}|${nextActive ? 1 : 0}|${pillW}|${footR}|${dividerW}|${pal.id}`;
       tabSnaps[i] = {
         pal,
+        glass,
         c,
         i,
         spaceId,
@@ -1219,6 +1272,7 @@ export default class NeonGlassTabs extends View {
     if (this.shellGate.sig !== shellStructSig) {
       const shellSnap = {
         pal,
+        glass,
         owner: this,
         lightsPadding,
         shellTopRadius,
